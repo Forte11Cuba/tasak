@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { weightedPrice, tasaK, lastTasaK, rateBreakdown, buildCandles, chartPoints, movingWeighted } from '../rate.js';
+import { weightedPrice, tasaK, lastTasaK, rateBreakdown, buildCandles, chartPoints, movingWeighted, rateAt } from '../rate.js';
 import { emptyPeriods, toChartTime, TIMEFRAMES } from '../time.js';
 import { expected, cases, now, tz, loadOrders, viewOf } from './data.js';
 
@@ -81,4 +81,22 @@ test('moving weighted average: 24 h border', () => {
   for (const { tz, trades, ends, expected, note } of cases.movingWeighted) {
     assert.deepEqual(movingWeighted(ends, trades.map(({ id, ...t }) => ({ ...t, ev: { id } })), tz), expected, note);
   }
+});
+
+test('Tasa K at any moment: weighted price of the 24 h that end there', () => {
+  const H = 3600;
+  const trades = [
+    { ts: 0, price: 1000, size: 1000 },
+    { ts: 10 * H, price: 1100, size: 3000 },
+    { ts: 30 * H, price: 900, size: 1000 },
+  ];
+  const at = rateAt(trades);
+  assert.equal(at(-1), null, 'before any order');
+  assert.equal(at(0), 1000, 'the window includes the order at its end');
+  assert.equal(at(10 * H), (1000 * 1000 + 1100 * 3000) / 4000);
+  assert.equal(at(24 * H), 1100, 'the order 24 h before is out');
+  assert.equal(at(30 * H), (1100 * 3000 + 900 * 1000) / 4000);
+  assert.equal(at(60 * H), null, 'no orders in the last 24 h');
+  // The same as tasaK for every moment
+  for (const ts of [5 * H, 20 * H, 33 * H, 40 * H]) assert.equal(at(ts), tasaK(trades.map((t, i) => ({ ...t, ev: { id: String(i) } })), ts).rate, `at ${ts}`);
 });

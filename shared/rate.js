@@ -38,6 +38,18 @@ export function lastTasaK(trades, now) {
   return { ...tasaK(trades, last.ts), to: last.ts, emptySince: last.ts <= now - WINDOW ? last.ts + WINDOW : null };
 }
 
+// The Tasa K at any moment, as a function ts -> weighted price of the trades in (ts − 24 h, ts], or null
+// without any: the same as tasaK(trades, ts).rate, for many moments. Trades sorted oldest first
+export function rateAt(trades) {
+  // First index whose ts is greater than `ts`
+  const after = ts => {
+    let lo = 0, hi = trades.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (trades[mid].ts > ts) hi = mid; else lo = mid + 1; }
+    return lo;
+  };
+  return ts => weightedPrice(trades.slice(after(ts - WINDOW), after(ts)));
+}
+
 // How an order was priced: 'market', 'fixed' or null if unknown. The pending version says it; without
 // it, a premium other than 0 means market price, because Mostro rejects a premium with fixed sats.
 export const priceKind = o => o.origin ? (o.origin.fixed ? 'fixed' : 'market') : o.premium ? 'market' : null;

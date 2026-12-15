@@ -192,6 +192,9 @@ const EN = {
   'prima {p}%': '{p}% premium',
   'Precio fijo': 'Fixed price',
   'Precio de mercado del nodo + prima': "The node's market price + premium",
+  'En BTC/USD: el precio de BTC en USD de esa referencia': "In BTC/USD: that reference's BTC price in USD",
+  'Cuántos USD cuesta 1 BTC pagando en {f}: el precio de cada orden en {f}/BTC ÷ la {rate} en USD/{f} de ese momento':
+    'How many USD 1 BTC costs paying in {f}: the price of each order in {f}/BTC ÷ the {rate} in USD/{f} at that moment',
   'Precios del nodo sin actualizar: los sigue usando hasta 30 min': "The node's prices are not updated: it keeps using them for up to 30 min",
   'Precio estimado con Yadio + prima: el nodo no publica el suyo': "Estimated with Yadio + premium: the node doesn't publish its own",
   'El nodo usa: {s}': 'The node uses: {s}',

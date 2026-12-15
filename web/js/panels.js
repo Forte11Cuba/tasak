@@ -43,7 +43,7 @@ export function setStatus(error) {
   }
   const rejected = state.rejected + state.snapshotRejected;
   if (rejected) { short.push(`<span class="warn">${t('⚠ {n} rechazados', { n: rejected })}</span>`); full.push(t('{n} eventos rechazados por firma no válida', { n: rejected })); }
-  if (state.btcApprox && state.unit === 'usd') { short.push(`<span class="warn">${t('⚠ USD aprox.')}</span>`); full.push(t('USD aproximado: sin precio histórico de Coinbase, se usa el BTC/USD actual de Yadio')); }
+  if (state.btcApprox && (state.unit === 'usd' || state.unit === 'btcusd')) { short.push(`<span class="warn">${t('⚠ USD aprox.')}</span>`); full.push(t('USD aproximado: sin precio histórico de Coinbase, se usa el BTC/USD actual de Yadio')); }
   document.getElementById('status').innerHTML = short.join(' ');
   box.title = full.join('\n');
 }
@@ -123,8 +123,11 @@ export function renderStats(official, trades) {
   // A platform has no reference price: its premiums are over a market price of its own, not published
   document.getElementById('statYadio').hidden = !!P;
   if (P) return tasa;
-  const ref = yadioFiatPerUsd();
-  const refVal = ref == null ? null : state.unit === 'usd' ? ref : ref * (btcSpot() || NaN) / (state.unit === 'sat' ? 1e8 : 1);
+  // In BTC/USD the reference is the BTC/USD of the market (the node's or Yadio's): how far the price
+  // paid for BTC, at the Tasa K, is from it
+  const ref = state.unit === 'btcusd' ? btcSpot() : yadioFiatPerUsd();
+  const refVal = ref == null ? null : state.unit === 'usd' || state.unit === 'btcusd' ? ref
+    : ref * (btcSpot() || NaN) / (state.unit === 'sat' ? 1e8 : 1);
   document.getElementById('sYadio').innerHTML = refVal == null || isNaN(refVal) ? '—' : fmtPrice(refVal) + unit;
   // The reference is named after the node's provider when it uses one; with several, it is «the
   // node's» (its `source` tag joins the providers of every currency, not of this one)
@@ -141,7 +144,8 @@ export function renderStats(official, trades) {
   document.getElementById('statYadio').title = [
     diff != null && `${CONFIG.rateName} ${fmtPct(diff, 1)} ${above}`,
     t(name === 'Yadio' ? 'Tasa de referencia de Yadio, la que usa Mostro para las órdenes a precio de mercado'
-      : 'Precio de referencia del nodo, el que usa para las órdenes a precio de mercado'), priceSource()].filter(Boolean).join('\n');
+      : 'Precio de referencia del nodo, el que usa para las órdenes a precio de mercado'),
+    state.unit === 'btcusd' && t('En BTC/USD: el precio de BTC en USD de esa referencia'), priceSource()].filter(Boolean).join('\n');
   return tasa;
 }
 
@@ -171,7 +175,8 @@ export function renderSelection(trades, official) {
 // one unit of the last published decimal
 function signedRate(official, now) {
   const r = state.signedRate;
-  if (!r || r.fiat !== state.fiat || (r.expiration && now > r.expiration)) return null;
+  // The server signs it in USD, BTC and sat per currency, not in BTC/USD: this browser's is shown
+  if (!r || state.unit === 'btcusd' || r.fiat !== state.fiat || (r.expiration && now > r.expiration)) return null;
   const inUnit = p => p?.btc == null ? null : state.unit === 'btc' ? p.btc : state.unit === 'sat' ? p.btc / 1e8 : p.usd ?? null;
   const rate = inUnit(r.rate);
   if (rate == null) return null;
@@ -552,11 +557,14 @@ function renderPlatformMenu() {
 export function updatePair() {
   for (const el of document.querySelectorAll('.mostro-only')) el.hidden = !!P;
   for (const el of document.querySelectorAll('.platform-only')) el.hidden = !P;
-  document.querySelectorAll('[data-unit]').forEach(b => b.textContent = `${UNITS[b.dataset.unit]}/${state.fiat || '…'}`);
+  document.querySelectorAll('[data-unit]').forEach(b => b.textContent =
+    b.dataset.unit === 'btcusd' ? 'BTC/USD' : `${UNITS[b.dataset.unit]}/${state.fiat || '…'}`);
   // Texts that name the currency or the node (/sat help and FAQ)
   const fiat = state.fiat || t('la moneda local');
   document.querySelector('[data-unit="sat"]').title =
     t('Cuántos {f} cuesta 1 sat: {f} pagados ÷ sats de cada orden, sin conversión a USD', { f: fiat });
+  document.querySelector('[data-unit="btcusd"]').title =
+    t('Cuántos USD cuesta 1 BTC pagando en {f}: el precio de cada orden en {f}/BTC ÷ la {rate} en USD/{f} de ese momento', { f: fiat, rate: CONFIG.rateName });
   for (const el of document.querySelectorAll('.fiat-name')) el.textContent = state.fiat || 'XXX';
   for (const el of document.querySelectorAll('.node-names')) el.textContent = P ? P.name : CONFIG.mostros.map(nodeName).join(', ');
 }

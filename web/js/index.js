@@ -2,6 +2,7 @@
 // module connects the data (relays → event store) to the render and wires the page together.
 import { getTrades as tradesOf, getBook as bookOf, pricedAt } from '../shared/orders.js';
 import { pmStats, defaultPmSelection } from '../shared/payment-methods.js';
+import { rateAt, lastTasaK } from '../shared/rate.js';
 import { state, store, saveView, HIDDEN_PM } from './state.js';
 import { createRelayPool, fetchProfiles } from './nostr-client.js';
 import { ensurePrices, loadBtcHistory, marketFor, unitPrice } from './prices.js';
@@ -115,11 +116,11 @@ function getTrades() {
 
 // The official Tasa K follows the site's rules, not the visitor's filters: every node of the
 // configuration and the payment methods it doesn't hide. Only the currency and the unit are chosen
-function getOfficialTrades() {
+function getOfficialTrades(toPrice = unitPrice) {
   const orders = [...state.orders.values()];
   const nodes = new Set(CONFIG.mostros);
   const keys = pmStats(orders, { fiat: state.fiat, nodes, now: Date.now() / 1000 }).map(s => s.key);
-  return tradesOf(orders, { fiat: state.fiat, nodes, pmSel: defaultPmSelection(keys, HIDDEN_PM) }, unitPrice);
+  return tradesOf(orders, { fiat: state.fiat, nodes, pmSel: defaultPmSelection(keys, HIDDEN_PM) }, toPrice);
 }
 
 // Market orders, each with its node's market price
@@ -143,10 +144,16 @@ function scheduleRender() {
       updatePair();
       if (P) return renderPlatform();
       await ensurePrices();
-      if (state.unit === 'usd') {
+      if (state.unit === 'usd' || state.unit === 'btcusd') {
         // Coinbase only for the orders without the server's BTC/USD
         const ts = [...state.orders.values()].filter(o => o.status === 'success' && !state.serverBtcUsd.has(o.key)).map(pricedAt);
         if (ts.length) await loadBtcHistory(Math.min(...ts));
+      }
+      if (state.unit === 'btcusd') {
+        // BTC/USD in any currency: each price divided by the official Tasa K in USD of its moment
+        const usd = getOfficialTrades((p, o) => unitPrice(p, o, 'usd'));
+        state.rateUsdAt = rateAt(usd);
+        state.rateUsdNow = lastTasaK(usd, Date.now() / 1000).rate;
       }
       const trades = getTrades();
       renderChart(trades);
