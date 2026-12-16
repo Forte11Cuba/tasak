@@ -390,6 +390,14 @@ Los precios se escriben como pares de divisas, base/cotización, como en los mer
 sat/CUP (cuántos CUP cuesta un USD, un BTC o un sat) y, en una plataforma, el del activo (QUSD/CUP). La
 cabecera muestra los volúmenes desde un millón en forma compacta (1,74 M CUP), exactos al pasar el ratón.
 
+**BTC/USD**, en cualquier moneda salvo USD (donde es el propio BTC/USD): cuántos USD cuesta un BTC pagando
+en esa moneda. Cada precio en CUP por BTC se divide por la Tasa K en USD/CUP de las 24 horas hasta esa
+orden, y en el libro de órdenes por la actual, así que lo que una orden se aleja del BTC/USD de mercado es
+lo que se aleja de la Tasa K. Se aplica a la gráfica, las órdenes ejecutadas, el libro de órdenes y
+«Profundidad»; la cabecera sigue en USD/CUP con la Tasa K oficial (en BTC/USD sería, por construcción, más
+o menos el BTC/USD de mercado). Una orden sin ninguna orden oficial en las 24 horas anteriores no tiene
+tasa con la que convertirse y queda fuera.
+
 Las fechas y horas van en la zona horaria de cada visitante, la de su navegador; la esquina de la gráfica,
 bajo el eje de precios, dice su desfase con UTC (UTC−5), y su nombre al pasar el ratón. Los periodos de la
 gráfica también siguen ese calendario (un día de 1D empieza a la medianoche del visitante), así que dos

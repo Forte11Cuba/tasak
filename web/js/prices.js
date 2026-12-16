@@ -90,8 +90,12 @@ export const yadioFiatPerUsd = () => currentPrices()?.fiatPerUsd(state.fiat) ?? 
 
 // The chosen pair, base/quote as in the markets: USD/CUP, BTC/CUP or sat/CUP (how many CUP one USD, BTC
 // or sat costs), or BTC/USD in any currency; on a platform's page, the asset's (QUSD/CUP)
-export const unitName = () => CONFIG.platform ? `${assetTicker()}/${state.fiat}`
-  : state.unit === 'btcusd' ? 'BTC/USD' : `${UNITS[state.unit]}/${state.fiat}`;
+export const unitName = (unit = state.unit) => CONFIG.platform ? `${assetTicker()}/${state.fiat}`
+  : unit === 'btcusd' ? 'BTC/USD' : `${UNITS[unit]}/${state.fiat}`;
+
+// Unit of the header (Tasa K, reference, last order, «Your selection»): the chosen one, except in BTC/USD,
+// where it stays in USD/currency with the official Tasa K (see renderBtcUsd in index.js)
+export const headUnit = () => state.unit === 'btcusd' ? 'usd' : state.unit;
 
 // Converts currency per BTC to a unit (the chosen one by default); in USD with the BTC/USD of the order
 // (btcOf) or, without an order, the current one. In BTC/USD, divided by the official Tasa K in USD
