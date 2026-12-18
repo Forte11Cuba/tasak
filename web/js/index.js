@@ -223,6 +223,8 @@ pmSelect.onchange = () => {
   state.pmChosen = true;
   scheduleRender();
 };
+// The unit it opens with may come from the URL (?unit=): mark its button
+document.querySelectorAll('[data-unit]').forEach(b => b.classList.toggle('on', b.dataset.unit === state.unit));
 document.querySelectorAll('[data-unit]').forEach(b => b.onclick = () => {
   document.querySelectorAll('[data-unit]').forEach(x => x.classList.toggle('on', x === b));
   state.unit = b.dataset.unit;

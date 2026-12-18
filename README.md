@@ -302,8 +302,10 @@ nodes, those rows are a filter (see «Your selection»); every other row opens t
 the same as overriding `.env` from the URL, something any visitor can do without deploying anything:
 
 ```
-index.html?mostro=npub1…,npub1…&relays=wss://relay.mostro.network,wss://nos.lol&fiat=VES&lang=en
+index.html?mostro=npub1…,npub1…&relays=wss://relay.mostro.network,wss://nos.lol&fiat=VES&unit=btc&lang=en
 ```
+
+`unit` chooses the unit the price opens with: `usd` (currency per USD, the default), `btc` (per BTC) or `sat` (per sat). It works with or without `mostro`, and any other value leaves USD.
 
 If the URL changes the node and has no `fiat`, the `.env` currency doesn't apply: the page picks the most traded one on that node.
 Nor do the server's snapshot and signed Tasa K, which are about the `.env` nodes: that node is read from the

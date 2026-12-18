@@ -78,6 +78,8 @@ const CONFIG = (() => {
     // Without a configured currency, the page picks the most traded one on the node; the .env one
     // belongs to the .env nodes, so it doesn't apply if the URL changes the node
     fiat: (qs.get('fiat') || (urlNodes || platformName ? '' : base.fiat) || '').toUpperCase(),
+    // The unit the page opens with (?unit=usd|btc|sat); checked against the units in state.js
+    unit: qs.get('unit') || '',
     // Dates and candles in each visitor's own time zone, the browser's
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     // The key that signs the site's Tasa K (hex): its rate is about the .env's nodes, so it doesn't

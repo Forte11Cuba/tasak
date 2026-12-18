@@ -3,6 +3,12 @@
 
 export const UNITS = { usd: 'USD', btc: 'BTC', sat: 'sat' };
 
+// The unit the page opens with: the URL's ?unit= (usd, btc or sat) if it is one of them, else USD/
+export function initialUnit(requested) {
+  const unit = (requested || '').toLowerCase();
+  return Object.hasOwn(UNITS, unit) ? unit : 'usd';
+}
+
 // Converts currency per BTC to a unit; for USD it needs the BTC/USD of that moment (null if unknown)
 export function toUnit(fiatPerBtc, unit, btcUsd) {
   if (unit === 'btc') return fiatPerBtc;

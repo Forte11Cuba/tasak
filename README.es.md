@@ -303,8 +303,10 @@ nodo, que es lo mismo que sobrescribir el `.env` desde la URL, algo que cualquie
 desplegar nada:
 
 ```
-index.html?mostro=npub1…,npub1…&relays=wss://relay.mostro.network,wss://nos.lol&fiat=VES&lang=en
+index.html?mostro=npub1…,npub1…&relays=wss://relay.mostro.network,wss://nos.lol&fiat=VES&unit=btc&lang=en
 ```
+
+`unit` elige la unidad con la que abre el precio: `usd` (moneda por USD, la de siempre), `btc` (por BTC) o `sat` (por sat). Vale con o sin `mostro`, y cualquier otro valor deja USD.
 
 Si la URL cambia el nodo y no lleva `fiat`, la moneda del `.env` no se aplica: la página elige la más usada en ese nodo.
 Tampoco el snapshot del servidor ni su Tasa K firmada, que son de los nodos del `.env`: ese nodo se lee solo de
