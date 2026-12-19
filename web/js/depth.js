@@ -179,7 +179,8 @@ const kv = (k, v, cls = '') => `<span><span class="k">${k}</span><span class="${
 const side = (name, s, cls) => s ? `<div class="row">${kv(name, `${fmtInt(s.cum)} ${esc(state.fiat)}`, cls)}<span class="muted">${nOrders(s.n)}</span></div>` : '';
 
 // Under the cursor: the price, how far from the rate, and each side's amount up to it. Otherwise, the
-// rate and the whole book, with what is left out
+// rate and the whole book, with what is left out. In BTC/USD the line is at the current BTC/USD (where an
+// order at the Tasa K falls), so it is labelled as such
 function renderLegend(x) {
   const curve = depth.curve;
   const p = x == null ? null : depth.byX.get(x);
@@ -190,7 +191,7 @@ function renderLegend(x) {
       + side(t('Compradores'), p.bid, 'up') + side(t('Vendedores'), p.ask, 'down');
   } else {
     const n = notes(curve);
-    legendEl.innerHTML = (curve.rate == null ? '' : `<div class="row">${kv(esc(CONFIG.rateName), fmtPrice(curve.rate), 'rate')}</div>`)
+    legendEl.innerHTML = (curve.rate == null ? '' : `<div class="row">${kv(state.unit === 'btcusd' ? 'BTC/USD' : esc(CONFIG.rateName), fmtPrice(curve.rate), 'rate')}</div>`)
       + side(t('Compradores'), curve.totals.bid, 'up') + side(t('Vendedores'), curve.totals.ask, 'down')
       + (n.length ? `<div class="row muted">${n.join(' · ')}</div>` : '');
   }

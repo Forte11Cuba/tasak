@@ -293,7 +293,8 @@ export function renderTrades(trades) {
 function bookPriceTitle(o) {
   if (P) return o.fixed ? t('Precio fijo de la orden')
     : t('Sin precio: prima sobre un precio de mercado de la plataforma, que no se publica');
-  if (state.unit === 'btcusd' && !state.rateUsdNow) return t('Sin precio en BTC/USD: hace falta una {rate} anterior para convertirlo', { rate: CONFIG.rateName });
+  if (state.unit === 'btcusd' && !state.rateUsdNow) return state.loading || !state.live ? t('Cargando…')
+    : t('Sin precio en BTC/USD: hace falta una {rate} anterior para convertirlo', { rate: CONFIG.rateName });
   if (o.fixed) return t('Precio fijo');
   const m = o.market;
   if (!m) return t('Sin precio: el nodo no publica el suyo y la API de Yadio no respondió');
@@ -312,7 +313,7 @@ export function renderBook(tasa, { asks, bids }, rateUsd) {
   const max = Math.max(1, ...asks.map(o => o.size), ...bids.map(o => o.size));
   const row = (o, cls) => `
     <tr class="${cls}" data-d="${(o.size / max * 100).toFixed(1)}" data-key="${esc(o.key)}" title="${t('Ver el evento Nostr de esta orden abierta')}">
-      <td class="num" title="${esc(bookPriceTitle(o))}">${o.market?.from === 'api' ? '≈ ' : ''}${fmtPrice(o.price)}${o.fixed && !P ? ' 🔒' : ''}</td>
+      <td class="num" title="${esc(bookPriceTitle(o))}">${o.price != null && o.market?.from === 'api' ? '≈ ' : ''}${fmtPrice(o.price)}${o.fixed && !P ? ' 🔒' : ''}</td>
       <td class="num">${o.fa.length > 1 ? fmtInt(o.fa[0]) + '–' + fmtInt(o.fa[1]) : fmtInt(o.fa[0])}</td>
       <td class="num muted">${o.premium == null || (o.fixed && !P) ? '—' : (o.premium > 0 ? '+' : '') + o.premium + '%'}</td>
       <td>${pmCell(o)}</td>
@@ -571,7 +572,7 @@ export function updatePair() {
   document.querySelector('[data-unit="sat"]').title =
     t('Cuántos {f} cuesta 1 sat: {f} pagados ÷ sats de cada orden, sin conversión a USD', { f: fiat });
   document.querySelector('[data-unit="btcusd"]').title =
-    t('Cuántos USD cuesta 1 BTC pagando en {f}: el precio de cada orden en {f}/BTC ÷ la {rate} en USD/{f} de ese momento', { f: fiat, rate: CONFIG.rateName });
+    t('Cuántos USD cuesta 1 BTC pagando en {f}: el precio de cada orden en BTC/{f} ÷ la {rate} en USD/{f} de ese momento', { f: fiat, rate: CONFIG.rateName });
   for (const el of document.querySelectorAll('.fiat-name')) el.textContent = state.fiat || 'XXX';
   for (const el of document.querySelectorAll('.node-names')) el.textContent = P ? P.name : CONFIG.mostros.map(nodeName).join(', ');
 }

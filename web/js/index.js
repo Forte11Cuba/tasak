@@ -178,8 +178,9 @@ function scheduleRender() {
 function renderBtcUsd() {
   const official = getOfficialTrades(usdPrice);
   state.rateUsdAt = rateAt(official, WINDOW);
-  const tasa = renderStats(official, getTrades(usdPrice));
-  renderSelection(getTrades(usdPrice), tasa);
+  const usdTrades = getTrades(usdPrice);
+  const tasa = renderStats(official, usdTrades);
+  renderSelection(usdTrades, tasa);
   state.rateUsdNow = tasa;
   const trades = getTrades();
   renderChart(trades);
