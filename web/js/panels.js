@@ -462,12 +462,12 @@ function renderPlatformFilters() {
 }
 
 // The page for a node of the selector: the site's own (no node in the URL) or another one, keeping only
-// the language of the URL
+// the language and the unit of the URL
 export function nodeUrl(k) {
   const q = new URLSearchParams();
   if (k) q.set('mostro', k);
-  const lang = new URLSearchParams(location.search).get('lang');
-  if (lang) q.set('lang', lang);
+  const url = new URLSearchParams(location.search);
+  for (const key of ['unit', 'lang']) if (url.get(key)) q.set(key, url.get(key));
   return location.pathname + (q.size ? '?' + q : '');
 }
 

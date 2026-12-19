@@ -1,6 +1,8 @@
 // State of the page and the configuration it starts from: .env (config.js) with the URL on top.
 import { pmListFor, hiddenSet } from '../shared/payment-methods.js';
 import { createStore } from './event-store.js';
+import { UNITS } from '../shared/units.js';
+import { initialUnit } from './initial-unit.js';
 
 // Methods that don't count by default (HIDDEN_PAYMENT_METHODS in .env)
 export const HIDDEN_PM = hiddenSet(CONFIG.hiddenPaymentMethods);
@@ -25,7 +27,7 @@ export const state = {
   yadio: null,         // Yadio's API, only if no node publishes mostro-rates: { BTC, USD: { CUP, ... } }
   fiat: CONFIG.fiat,
   fiatAuto: !CONFIG.fiat,   // no FIAT in .env or URL: the most used currency on the node
-  unit: 'usd',
+  unit: initialUnit(CONFIG.unit, UNITS),
   // 'line' = price, 'candles' = candles, 'avg' = weighted; by default the price of each order,
   // or the last view chosen in this browser
   mode: 'line',

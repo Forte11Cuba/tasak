@@ -212,7 +212,7 @@ try {
   //     orders, signed or not) and the relays are asked for their whole history
   const otherNode = getPublicKey(generateSecretKey());
   p = await page(snapshot({ nodeOrders: [nodeOrder] }), NOW, events, {
-    query: `&mostro=${otherNode}`,
+    query: `&mostro=${otherNode}&unit=btc`,
     ready: 'window.tasak && window.tasakRequests?.some(f => f.kinds?.includes(38383))',
   });
   await new Promise(r => setTimeout(r, 500));
@@ -226,6 +226,9 @@ try {
   const rows = await p.evaluate(`[...document.querySelectorAll('#nodes .node-row')].map(r => ({ href: r.getAttribute('href'), on: r.classList.contains('on') }))`);
   check(rows.length === 2 && !rows[0].on && !/mostro=/.test(rows[0].href) && rows[1].on && rows[1].href.includes(otherNode),
     'another node in the URL: the selector has the site\'s node and the current one', rows);
+  check(rows.every(r => /[?&]unit=btc(&|$)/.test(r.href)), 'the selector keeps the unit of the URL', rows);
+  const units = await p.evaluate(`[...document.querySelectorAll('[data-unit].on')].map(b => b.dataset.unit)`);
+  check(JSON.stringify(units) === '["btc"]' && await p.evaluate('tasak.state.unit') === 'btc', '?unit=btc opens in BTC/', units);
   // Its Tasa K counts every method but the test orders: the .env's hidden ones are the site's rules
   check(JSON.stringify(await p.evaluate('CONFIG.hiddenPaymentMethods')) === '["Pruebas"]', 'another node in the URL: only the test orders are hidden', null);
   check(pageErrors(p).length === 0, 'no console errors', pageErrors(p));
