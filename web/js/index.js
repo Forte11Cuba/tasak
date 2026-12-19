@@ -2,9 +2,11 @@
 // module connects the data (relays → event store) to the render and wires the page together.
 import { getTrades as tradesOf, getBook as bookOf, pricedAt } from '../shared/orders.js';
 import { pmStats, defaultPmSelection } from '../shared/payment-methods.js';
+import { WINDOW } from '../shared/rate.js';
+import { rateAt } from './rate-at.js';
 import { state, store, saveView, HIDDEN_PM } from './state.js';
 import { createRelayPool, fetchProfiles } from './nostr-client.js';
-import { ensurePrices, loadBtcHistory, marketFor, unitPrice } from './prices.js';
+import { ensurePrices, loadBtcHistory, marketFor, unitPrice, btcSpot } from './prices.js';
 import { chartC, view, renderChart, setEmpty, applyChartTheme } from './chart.js';
 import { renderDepth, applyDepthTheme, depth } from './depth.js';
 import { setStatus, renderStats, renderSelection, renderTrades, renderBook, renderFilters, updatePair, nodeUrl } from './panels.js';
@@ -108,18 +110,19 @@ function markFresh(ev) {
 // ---------- Derived data ----------
 const filters = () => ({ fiat: state.fiat, nodes: state.nodeSel, pmSel: state.pmSel });
 
-function getTrades() {
-  state.btcApprox = false;
-  return tradesOf([...state.orders.values()], filters(), unitPrice);
+function getTrades(toPrice = unitPrice) {
+  return tradesOf([...state.orders.values()], filters(), toPrice);
 }
+// Prices in USD/currency, whatever the unit: the header in BTC/USD and the rate it converts with
+const usdPrice = (p, o) => unitPrice(p, o, 'usd');
 
 // The official Tasa K follows the site's rules, not the visitor's filters: every node of the
 // configuration and the payment methods it doesn't hide. Only the currency and the unit are chosen
-function getOfficialTrades() {
+function getOfficialTrades(toPrice = unitPrice) {
   const orders = [...state.orders.values()];
   const nodes = new Set(CONFIG.mostros);
   const keys = pmStats(orders, { fiat: state.fiat, nodes, now: Date.now() / 1000 }).map(s => s.key);
-  return tradesOf(orders, { fiat: state.fiat, nodes, pmSel: defaultPmSelection(keys, HIDDEN_PM) }, unitPrice);
+  return tradesOf(orders, { fiat: state.fiat, nodes, pmSel: defaultPmSelection(keys, HIDDEN_PM) }, toPrice);
 }
 
 // Market orders, each with its node's market price
@@ -143,23 +146,49 @@ function scheduleRender() {
       updatePair();
       if (P) return renderPlatform();
       await ensurePrices();
-      if (state.unit === 'usd') {
+      if (state.unit === 'usd' || state.unit === 'btcusd') {
         // Coinbase only for the orders without the server's BTC/USD
         const ts = [...state.orders.values()].filter(o => o.status === 'success' && !state.serverBtcUsd.has(o.key)).map(pricedAt);
         if (ts.length) await loadBtcHistory(Math.min(...ts));
       }
-      const trades = getTrades();
-      renderChart(trades);
-      const tasa = renderStats(getOfficialTrades(), trades);
-      renderSelection(trades, tasa);
-      renderTrades(trades);
-      const book = getBook();
-      renderBook(tasa, book);
-      renderDepth(tasa, book);
+      // Before any conversion to USD: btcAt() sets it while pricing
+      state.btcApprox = false;
+      if (state.unit === 'btcusd') renderBtcUsd();
+      else {
+        const trades = getTrades();
+        renderChart(trades);
+        const tasa = renderStats(getOfficialTrades(), trades);
+        renderSelection(trades, tasa);
+        renderTrades(trades);
+        const book = getBook();
+        renderBook(tasa, book);
+        renderDepth(tasa, book);
+      }
       state.snapshotMissing = snapshotMissing();
       setStatus();
     })
     .catch(e => console.error(e));
+}
+
+// BTC/USD in any currency: the chart, the executed orders, the order book and «Depth» divide each price
+// (currency per BTC) by the official Tasa K in USD/currency of its moment; the header stays in
+// USD/currency, with the official Tasa K, because in BTC/USD it would be about the market BTC/USD by
+// construction. The book converts with the header's rate, so an order at the Tasa K falls exactly at the
+// current BTC/USD, where «Depth» draws the rate's line
+function renderBtcUsd() {
+  const official = getOfficialTrades(usdPrice);
+  state.rateUsdAt = rateAt(official, WINDOW);
+  const usdTrades = getTrades(usdPrice);
+  const tasa = renderStats(official, usdTrades);
+  renderSelection(usdTrades, tasa);
+  state.rateUsdNow = tasa;
+  const trades = getTrades();
+  renderChart(trades);
+  renderTrades(trades);
+  const book = getBook();
+  const center = tasa == null ? null : btcSpot();
+  renderBook(center, book, tasa);
+  renderDepth(center, book);
 }
 
 // A platform's page: no prices to load (its rate is currency per asset, from its trades) nor snapshot

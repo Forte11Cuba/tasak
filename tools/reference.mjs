@@ -168,12 +168,15 @@ async function depthCheck() {
     problems.push("«Depth» doesn't replace the chart");
   }
   const unit0 = T.state.unit;
-  for (const unit of ['usd', 'btc', 'sat']) {
+  for (const unit of ['usd', 'btc', 'sat', 'btcusd']) {
     T.state.unit = unit;
     T.scheduleRender();
     await settle();
     const book = T.getBook(), c = T.depth.curve, at = `${T.state.fiat}/${unit}`;
     if (!c.points.length) { problems.push(`${at}: no points`); continue; }
+    // The rate's row of the legend: in BTC/USD the line is at the current BTC/USD, not at the Tasa K
+    const label = document.querySelector('#depth .rate')?.closest('.row')?.textContent || '';
+    if (!label.includes(unit === 'btcusd' ? 'BTC/USD' : CONFIG.rateName)) problems.push(`${at}: the legend labels the rate's line «${label}»`);
     const priced = o => o.price != null;
     const inScale = o => priced(o) && o.price >= c.center / 2 && o.price <= c.center * 2;
     const noPrice = [...book.asks, ...book.bids].filter(o => !priced(o)).length;

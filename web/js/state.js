@@ -26,6 +26,9 @@ export const state = {
   fiat: CONFIG.fiat,
   fiatAuto: !CONFIG.fiat,   // no FIAT in .env or URL: the most used currency on the node
   unit: 'usd',
+  // In BTC/USD: the official Tasa K in USD (currency per USD) at each moment (ts -> rate) and now
+  rateUsdAt: null,
+  rateUsdNow: null,
   // 'line' = price, 'candles' = candles, 'avg' = weighted; by default the price of each order,
   // or the last view chosen in this browser
   mode: 'line',

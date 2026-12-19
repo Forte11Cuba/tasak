@@ -89,14 +89,27 @@ export function btcAt(ts) {
 export const yadioFiatPerUsd = () => currentPrices()?.fiatPerUsd(state.fiat) ?? null;
 
 // The chosen pair, base/quote as in the markets: USD/CUP, BTC/CUP or sat/CUP (how many CUP one USD, BTC
-// or sat costs); on a platform's page, the asset's (QUSD/CUP)
-export const unitName = () => `${CONFIG.platform ? assetTicker() : UNITS[state.unit]}/${state.fiat}`;
+// or sat costs), or BTC/USD in any currency; on a platform's page, the asset's (QUSD/CUP)
+export const unitName = (unit = state.unit) => CONFIG.platform ? `${assetTicker()}/${state.fiat}`
+  : unit === 'btcusd' ? 'BTC/USD' : `${UNITS[unit]}/${state.fiat}`;
 
-// Converts currency per BTC to the chosen unit; in USD with the BTC/USD of the order (btcOf) or, without
-// an order, the current one
-export const unitPrice = (fiatPerBtc, order) => state.unit === 'usd'
-  ? toUnit(fiatPerBtc, 'usd', order ? btcOf(order) : btcSpot())
-  : toUnit(fiatPerBtc, state.unit);
+// Unit of the header (Tasa K, reference, last order, «Your selection»): the chosen one, except in BTC/USD,
+// where it stays in USD/currency with the official Tasa K (see renderBtcUsd in index.js)
+export const headUnit = () => state.unit === 'btcusd' ? 'usd' : state.unit;
+
+// Converts currency per BTC to a unit (the chosen one by default); in USD with the BTC/USD of the order
+// (btcOf) or, without an order, the current one. In BTC/USD, divided by the official Tasa K in USD
+// (currency per USD): that of the 24 h up to the order (state.rateUsdAt) or, without an order, the
+// current one (state.rateUsdNow), set by the render (index.js)
+export const unitPrice = (fiatPerBtc, order, unit = state.unit) => {
+  if (unit === 'btcusd') {
+    const rate = order ? state.rateUsdAt?.(order.ts) : state.rateUsdNow;
+    return rate ? fiatPerBtc / rate : null;
+  }
+  return unit === 'usd'
+    ? toUnit(fiatPerBtc, 'usd', order ? btcOf(order) : btcSpot())
+    : toUnit(fiatPerBtc, unit);
+};
 
 // BTC/USD of an order: the one the server gave it (snapshot), so the page converts it exactly as the
 // published rate does; without it, Coinbase's hourly close at the moment it was taken

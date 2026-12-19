@@ -385,6 +385,14 @@ Prices are written as currency pairs, base/quote, as in the markets: USD/CUP, BT
 many CUP one USD, BTC or sat costs) and, on a platform, the asset's (QUSD/CUP). The header shows volumes
 from a million in compact form (1.74M CUP), exact on hover.
 
+**BTC/USD**, in any currency but USD (where it is BTC/USD itself): how many USD one BTC costs paying in
+that currency. Each price in CUP per BTC is divided by the Tasa K in USD/CUP of the 24 hours up to that
+order, and in the order book by the current one, so an order's distance from the market BTC/USD is its
+distance from the Tasa K. It applies to the chart, the executed orders, the order book and «Depth»; the
+header stays in USD/CUP with the official Tasa K (in BTC/USD it would be about the market BTC/USD by
+construction). An order with no official order in the 24 hours before it has no rate to convert it and
+is left out.
+
 Dates and times are in each visitor's own time zone, their browser's; the corner of the chart, below the
 price axis, shows its offset from UTC (UTC−5), and its name on hover. The chart's periods follow that
 calendar too (a 1D day starts at the visitor's midnight), so two visitors in different countries may see

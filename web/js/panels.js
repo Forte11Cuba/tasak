@@ -8,7 +8,7 @@ import { WINDOW, tasaK, lastTasaK, rateBreakdown } from '../shared/rate.js';
 import { state, HIDDEN_PM, nodeName, nodePicture, assetTicker, publisherName } from './state.js';
 import { fmtPrice, fmtPct, fmtAgo, fmtAmt } from './format.js';
 import { P, P_HIDDEN, p2p, syncPlatformFilters, platformUrl, platformMethod } from './platform.js';
-import { btcSpot, yadioFiatPerUsd, unitName, currentPrices } from './prices.js';
+import { btcSpot, yadioFiatPerUsd, unitName, headUnit, currentPrices } from './prices.js';
 import { isYadioOnly } from '../shared/rates.js';
 
 export function setStatus(error) {
@@ -43,7 +43,7 @@ export function setStatus(error) {
   }
   const rejected = state.rejected + state.snapshotRejected;
   if (rejected) { short.push(`<span class="warn">${t('⚠ {n} rechazados', { n: rejected })}</span>`); full.push(t('{n} eventos rechazados por firma no válida', { n: rejected })); }
-  if (state.btcApprox && state.unit === 'usd') { short.push(`<span class="warn">${t('⚠ USD aprox.')}</span>`); full.push(t('USD aproximado: sin precio histórico de Coinbase, se usa el BTC/USD actual de Yadio')); }
+  if (state.btcApprox && (state.unit === 'usd' || state.unit === 'btcusd')) { short.push(`<span class="warn">${t('⚠ USD aprox.')}</span>`); full.push(t('USD aproximado: sin precio histórico de Coinbase, se usa el BTC/USD actual de Yadio')); }
   document.getElementById('status').innerHTML = short.join(' ');
   box.title = full.join('\n');
 }
@@ -62,7 +62,7 @@ export function renderStats(official, trades) {
   const waiting = state.loading && !!head.emptySince;
   const tasa = waiting ? null : head.rate;
 
-  const unit = `<span class="unit">${esc(unitName())}</span>`;
+  const unit = `<span class="unit">${esc(unitName(headUnit()))}</span>`;
   const sTasa = document.getElementById('sTasa');
   sTasa.innerHTML = tasa == null ? '—' : fmtPrice(tasa) + unit;
   // Blink only if the rate changed with the same currency and unit: that way changing them doesn't
@@ -123,8 +123,8 @@ export function renderStats(official, trades) {
   // A platform has no reference price: its premiums are over a market price of its own, not published
   document.getElementById('statYadio').hidden = !!P;
   if (P) return tasa;
-  const ref = yadioFiatPerUsd();
-  const refVal = ref == null ? null : state.unit === 'usd' ? ref : ref * (btcSpot() || NaN) / (state.unit === 'sat' ? 1e8 : 1);
+  const ref = yadioFiatPerUsd(), hu = headUnit();
+  const refVal = ref == null ? null : hu === 'usd' ? ref : ref * (btcSpot() || NaN) / (hu === 'sat' ? 1e8 : 1);
   document.getElementById('sYadio').innerHTML = refVal == null || isNaN(refVal) ? '—' : fmtPrice(refVal) + unit;
   // The reference is named after the node's provider when it uses one; with several, it is «the
   // node's» (its `source` tag joins the providers of every currency, not of this one)
@@ -157,7 +157,7 @@ export function renderSelection(trades, official) {
   // The same rule as the Tasa K: the 24 h up to its last order
   const { rate, count } = lastTasaK(trades, Date.now() / 1000);
   document.getElementById('selRate').innerHTML = rate == null ? '—'
-    : fmtPrice(rate) + `<span class="unit">${esc(unitName())}</span>`;
+    : fmtPrice(rate) + `<span class="unit">${esc(unitName(headUnit()))}</span>`;
   const diff = rate != null && official ? (rate / official - 1) * 100 : null;
   document.getElementById('selSub').textContent = count
     ? nOrders(count) + (diff == null ? '' : ' · ' + t('{p} frente a la {rate}', { p: fmtPct(diff, 1), rate: CONFIG.rateName }))
@@ -172,12 +172,13 @@ export function renderSelection(trades, official) {
 function signedRate(official, now) {
   const r = state.signedRate;
   if (!r || r.fiat !== state.fiat || (r.expiration && now > r.expiration)) return null;
-  const inUnit = p => p?.btc == null ? null : state.unit === 'btc' ? p.btc : state.unit === 'sat' ? p.btc / 1e8 : p.usd ?? null;
+  const hu = headUnit();
+  const inUnit = p => p?.btc == null ? null : hu === 'btc' ? p.btc : hu === 'sat' ? p.btc / 1e8 : p.usd ?? null;
   const rate = inUnit(r.rate);
   if (rate == null) return null;
   const local = tasaK(official, r.to);
   // Compared in currency/BTC for sat, whose value is currency/BTC ÷ 1e8
-  const scale = state.unit === 'sat' ? 1e8 : 1;
+  const scale = hu === 'sat' ? 1e8 : 1;
   const mismatch = local.count > 0 && local.rate != null
     && Math.abs(local.rate * scale - rate * scale) > 10 ** -r.decimals + 1e-9;
   return {
@@ -190,7 +191,7 @@ function signedRate(official, now) {
 // over the Tasa K and in the FAQ
 function renderBreakdown(trades, to) {
   const b = rateBreakdown(trades, to);
-  const side = (s, text) => s.count && t(text, { n: nOrders(s.count), p: fmtPrice(s.rate), u: unitName(), a: assetTicker() });
+  const side = (s, text) => s.count && t(text, { n: nOrders(s.count), p: fmtPrice(s.rate), u: unitName(headUnit()), a: assetTicker() });
   if (P) return renderPlatformBreakdown(b, side, to);
   const kinds = [
     t('{n} a precio de mercado', { n: b.market }) + (b.premium == null ? '' : ` (${t('prima media {p}', { p: fmtPct(b.premium, 1) })})`),
@@ -292,6 +293,8 @@ export function renderTrades(trades) {
 function bookPriceTitle(o) {
   if (P) return o.fixed ? t('Precio fijo de la orden')
     : t('Sin precio: prima sobre un precio de mercado de la plataforma, que no se publica');
+  if (state.unit === 'btcusd' && !state.rateUsdNow) return state.loading || !state.live ? t('Cargando…')
+    : t('Sin precio en BTC/USD: hace falta una {rate} anterior para convertirlo', { rate: CONFIG.rateName });
   if (o.fixed) return t('Precio fijo');
   const m = o.market;
   if (!m) return t('Sin precio: el nodo no publica el suyo y la API de Yadio no respondió');
@@ -304,11 +307,13 @@ function bookPriceTitle(o) {
     + (m.expired ? '\n' + t('Precios del nodo sin actualizar: los sigue usando hasta 30 min') : '');
 }
 
-export function renderBook(tasa, { asks, bids }) {
+// `rateUsd`: in BTC/USD, the Tasa K in USD/currency, shown in the middle row instead of `tasa` (there the
+// position of the rate in BTC/USD, the current BTC/USD, for «Depth»)
+export function renderBook(tasa, { asks, bids }, rateUsd) {
   const max = Math.max(1, ...asks.map(o => o.size), ...bids.map(o => o.size));
   const row = (o, cls) => `
     <tr class="${cls}" data-d="${(o.size / max * 100).toFixed(1)}" data-key="${esc(o.key)}" title="${t('Ver el evento Nostr de esta orden abierta')}">
-      <td class="num" title="${esc(bookPriceTitle(o))}">${o.market?.from === 'api' ? '≈ ' : ''}${fmtPrice(o.price)}${o.fixed && !P ? ' 🔒' : ''}</td>
+      <td class="num" title="${esc(bookPriceTitle(o))}">${o.price != null && o.market?.from === 'api' ? '≈ ' : ''}${fmtPrice(o.price)}${o.fixed && !P ? ' 🔒' : ''}</td>
       <td class="num">${o.fa.length > 1 ? fmtInt(o.fa[0]) + '–' + fmtInt(o.fa[1]) : fmtInt(o.fa[0])}</td>
       <td class="num muted">${o.premium == null || (o.fixed && !P) ? '—' : (o.premium > 0 ? '+' : '') + o.premium + '%'}</td>
       <td>${pmCell(o)}</td>
@@ -325,7 +330,8 @@ export function renderBook(tasa, { asks, bids }) {
       ? `${t('Libro cruzado')} <span class="muted">${t('(hay compradores por encima de vendedores)')}</span>`
       : `${t('Diferencial')} <strong class="num">${fmtPrice(spread)}</strong> <span class="muted num">(${(spread / bestAsk.price * 100).toFixed(1)}%)</span>`;
   }
-  if (tasa != null) mid += `${mid ? ' · ' : ''}${esc(CONFIG.rateName)} <strong class="num">${fmtPrice(tasa)}</strong>`;
+  if (rateUsd != null) mid += `${mid ? ' · ' : ''}${esc(CONFIG.rateName)} <strong class="num">${fmtPrice(rateUsd)}</strong> <span class="muted">${esc(unitName('usd'))}</span>`;
+  else if (tasa != null) mid += `${mid ? ' · ' : ''}${esc(CONFIG.rateName)} <strong class="num">${fmtPrice(tasa)}</strong>`;
 
   const book = document.getElementById('book');
   book.innerHTML =
@@ -552,11 +558,21 @@ function renderPlatformMenu() {
 export function updatePair() {
   for (const el of document.querySelectorAll('.mostro-only')) el.hidden = !!P;
   for (const el of document.querySelectorAll('.platform-only')) el.hidden = !P;
-  document.querySelectorAll('[data-unit]').forEach(b => b.textContent = `${UNITS[b.dataset.unit]}/${state.fiat || '…'}`);
+  // In USD, BTC/USD is the BTC/ unit: no second button, and BTC/ instead if it was chosen
+  const btcUsd = document.querySelector('[data-unit="btcusd"]');
+  btcUsd.hidden = state.fiat === 'USD';
+  if (btcUsd.hidden && state.unit === 'btcusd') {
+    state.unit = 'btc';
+    document.querySelectorAll('[data-unit]').forEach(x => x.classList.toggle('on', x.dataset.unit === 'btc'));
+  }
+  document.querySelectorAll('[data-unit]').forEach(b => b.textContent =
+    b.dataset.unit === 'btcusd' ? 'BTC/USD' : `${UNITS[b.dataset.unit]}/${state.fiat || '…'}`);
   // Texts that name the currency or the node (/sat help and FAQ)
   const fiat = state.fiat || t('la moneda local');
   document.querySelector('[data-unit="sat"]').title =
     t('Cuántos {f} cuesta 1 sat: {f} pagados ÷ sats de cada orden, sin conversión a USD', { f: fiat });
+  document.querySelector('[data-unit="btcusd"]').title =
+    t('Cuántos USD cuesta 1 BTC pagando en {f}: el precio de cada orden en BTC/{f} ÷ la {rate} en USD/{f} de ese momento', { f: fiat, rate: CONFIG.rateName });
   for (const el of document.querySelectorAll('.fiat-name')) el.textContent = state.fiat || 'XXX';
   for (const el of document.querySelectorAll('.node-names')) el.textContent = P ? P.name : CONFIG.mostros.map(nodeName).join(', ');
 }
