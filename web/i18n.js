@@ -148,6 +148,7 @@ const EN = {
   'Mostrar volumen': 'Show volume',
   'Cargando órdenes de los relays…': 'Loading orders from relays…',
   'No hay órdenes completadas con estos filtros': 'No completed orders with these filters',
+  'Las órdenes con estos filtros no tienen precio en BTC/USD': 'The orders with these filters have no price in BTC/USD',
   'semana del {d}': 'week of {d}',
   'sin órdenes': 'no orders',
   'sin órdenes en las 24h anteriores': 'no orders in the previous 24h',

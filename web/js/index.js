@@ -193,7 +193,9 @@ function renderBtcUsd() {
     const at = state.rateUsdAt(o.ts);
     return { ...o, price: at ? fiatPerBtc(o) / at.rate : null, rateTo: at?.to ?? null };
   });
-  renderChart(trades.filter(o => o.price != null));
+  // With orders but none priced, the chart says so, not that there are no completed orders
+  renderChart(trades.filter(o => o.price != null),
+    trades.length ? t('Las órdenes con estos filtros no tienen precio en BTC/USD') : undefined);
   renderTrades(trades);
   const book = getBook();
   const center = tasa == null ? null : btcSpot();
