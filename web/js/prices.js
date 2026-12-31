@@ -99,11 +99,12 @@ export const headUnit = () => state.unit === 'btcusd' ? 'usd' : state.unit;
 
 // Converts currency per BTC to a unit (the chosen one by default); in USD with the BTC/USD of the order
 // (btcOf) or, without an order, the current one. In BTC/USD, divided by the official Tasa K in USD
-// (currency per USD): that of the 24 h up to the order (state.rateUsdAt) or, without an order, the
-// current one (state.rateUsdNow), set by the render (index.js)
+// (currency per USD): the one in force at the order's moment, that of the 24 h that end at the last
+// official order up to it (state.rateUsdAt; none before the first official order) or, without an order,
+// the current one (state.rateUsdNow), set by the render (index.js)
 export const unitPrice = (fiatPerBtc, order, unit = state.unit) => {
   if (unit === 'btcusd') {
-    const rate = order ? state.rateUsdAt?.(order.ts) : state.rateUsdNow;
+    const rate = order ? state.rateUsdAt?.(order.ts)?.rate : state.rateUsdNow;
     return rate ? fiatPerBtc / rate : null;
   }
   return unit === 'usd'

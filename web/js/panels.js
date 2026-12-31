@@ -253,9 +253,18 @@ function tradeTitle(o) {
   if (P) return [t(o.side === 'buy' ? 'Orden de compra de {a}' : 'Orden de venta de {a}', { a: assetTicker() }),
     o.maker === 'platform' && t('de la propia plataforma')].filter(Boolean).join(' · ');
   const parts = [t(o.side === 'buy' ? 'Orden de compra de BTC' : 'Orden de venta de BTC')];
+  // In BTC/USD, the Tasa K it was converted with (o.rateTo, its end, from renderBtcUsd). Before the first
+  // official order there is none (or it hasn't come yet: while loading, not while the relays are down, as
+  // the executed orders also come from the snapshot): its price is «—». One that ended more than 24 h
+  // before the order, said
+  const why = state.unit !== 'btcusd' ? ''
+    : o.price == null ? (state.loading ? t('Cargando…')
+      : t('Sin precio en BTC/USD: no había ninguna orden oficial anterior para convertirlo')) + '\n'
+    : o.rateTo != null && o.ts - o.rateTo > WINDOW ? t('Convertido con la {rate} de {t} antes', { rate: CONFIG.rateName, t: fmtAgo(o.ts - o.rateTo) }) + '\n'
+    : '';
   parts.push(o.origin ? (o.origin.fixed ? t('precio fijo') : t('precio de mercado, prima {p}%', { p: o.origin.premium })) : t('prima {p}%', { p: o.premium }));
   if (CONFIG.mostros.length > 1) parts.push(nodeName(o.node));
-  return parts.join(' · ');
+  return why + parts.join(' · ');
 }
 
 // Range of the table for the timeframe (until now); with «Orden», everything

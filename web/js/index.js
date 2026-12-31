@@ -1,6 +1,6 @@
 // Page of the rate. The logic of the rate comes from shared/ (pure, tested with node --test); this
 // module connects the data (relays → event store) to the render and wires the page together.
-import { getTrades as tradesOf, getBook as bookOf, pricedAt } from '../shared/orders.js';
+import { getTrades as tradesOf, getBook as bookOf, pricedAt, fiatPerBtc } from '../shared/orders.js';
 import { pmStats, defaultPmSelection } from '../shared/payment-methods.js';
 import { WINDOW } from '../shared/rate.js';
 import { rateAt } from './rate-at.js';
@@ -171,10 +171,16 @@ function scheduleRender() {
 }
 
 // BTC/USD in any currency: the chart, the executed orders, the order book and «Depth» divide each price
-// (currency per BTC) by the official Tasa K in USD/currency of its moment; the header stays in
+// (currency per BTC) by the official Tasa K in USD/currency in force at its moment (that of the 24 h that
+// end at the last official order up to it, as the header showed then); the header stays in
 // USD/currency, with the official Tasa K, because in BTC/USD it would be about the market BTC/USD by
 // construction. The book converts with the header's rate, so an order at the Tasa K falls exactly at the
-// current BTC/USD, where «Depth» draws the rate's line
+// current BTC/USD, where «Depth» draws the rate's line.
+// The executed orders come from the header's list (usdTrades), each converted to BTC/USD: an order from
+// before the first official one has no rate to convert with, so it is listed with price «—» and left out
+// of the chart. The header and the table thus count the same orders in any timeframe. An order
+// without its own BTC/USD (no server, Coinbase nor current price) isn't in usdTrades, so it isn't in the
+// table either, consistent with the header
 function renderBtcUsd() {
   const official = getOfficialTrades(usdPrice);
   state.rateUsdAt = rateAt(official, WINDOW);
@@ -182,8 +188,12 @@ function renderBtcUsd() {
   const tasa = renderStats(official, usdTrades);
   renderSelection(usdTrades, tasa);
   state.rateUsdNow = tasa;
-  const trades = getTrades();
-  renderChart(trades);
+  // Each with the Tasa K it was converted with (as unitPrice does), whose end the price's tooltip tells
+  const trades = usdTrades.map(o => {
+    const at = state.rateUsdAt(o.ts);
+    return { ...o, price: at ? fiatPerBtc(o) / at.rate : null, rateTo: at?.to ?? null };
+  });
+  renderChart(trades.filter(o => o.price != null));
   renderTrades(trades);
   const book = getBook();
   const center = tasa == null ? null : btcSpot();
