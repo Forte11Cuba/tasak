@@ -153,6 +153,149 @@ pub async fn build(pool: &SqlitePool, rate: Option<Value>, generated: i64) -> Re
     })
 }
 
+/// `web/api/platforms/<pubkey>.json`: a platform key's signed events, for its page to draw at once and ask
+/// the relays only for what is newer. Only selected, never interpreted (shared/p2p.js has no Rust version):
+/// the page verifies and reads them as those of the relays
+#[derive(Debug)]
+pub struct PlatformSnapshot {
+    pub generated: i64,
+    /// The window of trades: PLATFORM_SNAPSHOT_DAYS
+    pub days: u32,
+    /// The signed events as archived (NIP-01 JSON), newest first (ties by the greater id)
+    pub events: Vec<String>,
+}
+
+impl PlatformSnapshot {
+    /// `{version, generated, days, events}`. The events go as they were stored, without parsing them again
+    pub fn to_json(&self) -> String {
+        format!(
+            r#"{{"version":{VERSION},"generated":{},"days":{},"events":[{}]}}"#,
+            self.generated,
+            self.days,
+            self.events.join(",")
+        )
+    }
+}
+
+/// The newest version of an address: no other version of it is later, or as late with a greater id (as
+/// newerDoc in shared/p2p.js, so the page keeps the same one)
+macro_rules! newest {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM p2p_index n WHERE n.pubkey = i.pubkey AND n.d = i.d \
+         AND (n.created_at > i.created_at OR (n.created_at = i.created_at AND n.id > i.id)))"
+    };
+}
+
+/// The snapshot of a platform's key (hex) at `generated`: the newest version of each trade published in
+/// the last `days` days; the newest version of each order if it is pending, hasn't expired and no
+/// deletion withdraws it (the order book, so it doesn't depend on one relay); and the deletions (kind 5)
+/// of the trades it carries
+pub async fn build_platform(
+    pool: &SqlitePool,
+    pubkey: &str,
+    days: u32,
+    generated: i64,
+) -> Result<PlatformSnapshot, sqlx::Error> {
+    let from = generated - i64::from(days) * 86_400;
+    // (id, created_at, d, json)
+    type Found = (String, i64, String, String);
+    let trades: Vec<Found> = sqlx::query_as(concat!(
+        "SELECT e.id, e.created_at, i.d, e.json FROM p2p_index i JOIN events e ON e.id = i.id \
+         WHERE i.pubkey = ? AND i.z = 'trade' AND i.created_at >= ? AND ",
+        newest!()
+    ))
+    .bind(pubkey)
+    .bind(from)
+    .fetch_all(pool)
+    .await?;
+    // Without expiration, or not yet: two ranges of the index
+    let orders: Vec<Found> = sqlx::query_as(concat!(
+        "SELECT e.id, e.created_at, i.d, e.json FROM p2p_index i JOIN events e ON e.id = i.id \
+         WHERE i.pubkey = ? AND i.z = 'order' AND i.s = 'pending' AND i.expires > ? AND ",
+        newest!(),
+        " UNION ALL \
+         SELECT e.id, e.created_at, i.d, e.json FROM p2p_index i JOIN events e ON e.id = i.id \
+         WHERE i.pubkey = ? AND i.z = 'order' AND i.s = 'pending' AND i.expires IS NULL AND ",
+        newest!()
+    ))
+    .bind(pubkey)
+    .bind(generated)
+    .bind(pubkey)
+    .fetch_all(pool)
+    .await?;
+    // A deletion withdraws the versions up to its created_at: only those from the oldest event above on
+    // matter (the archive keeps only kind 5 with k = 35353 of a platform)
+    let oldest = trades.iter().chain(&orders).map(|f| f.1).min().unwrap_or(from);
+    let deletions: Vec<(String, i64, String)> =
+        sqlx::query_as("SELECT id, created_at, json FROM events WHERE kind = 5 AND pubkey = ? AND created_at >= ?")
+            .bind(pubkey)
+            .bind(oldest.min(from))
+            .fetch_all(pool)
+            .await?;
+    // Each deletion with the addresses (d) of this key it names: a = 35353:<pubkey>:<d>
+    let prefix = format!("35353:{pubkey}:");
+    let named: Vec<(String, i64, String, Vec<String>)> = deletions
+        .into_iter()
+        .map(|(id, at, json)| {
+            let ds = serde_json::from_str::<Value>(&json)
+                .ok()
+                .and_then(|v| v["tags"].as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter(|t| t[0] == "a")
+                .filter_map(|t| t[1].as_str()?.strip_prefix(&prefix).map(str::to_string))
+                .filter(|d| !d.is_empty())
+                .collect();
+            (id, at, json, ds)
+        })
+        .collect();
+    let deleted = |d: &str, at: i64| named.iter().any(|(_, t, _, ds)| *t >= at && ds.iter().any(|x| x == d));
+
+    let mut events: Vec<(i64, String, String)> = Vec::new();
+    let trade_ds: std::collections::HashSet<&str> = trades.iter().map(|f| f.2.as_str()).collect();
+    for (id, at, d, json) in &orders {
+        if !deleted(d, *at) {
+            events.push((*at, id.clone(), json.clone()));
+        }
+    }
+    for (id, at, json, ds) in &named {
+        if *at >= from && ds.iter().any(|d| trade_ds.contains(d.as_str())) {
+            events.push((*at, id.clone(), json.clone()));
+        }
+    }
+    events.extend(trades.into_iter().map(|(id, at, _, json)| (at, id, json)));
+    events.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    Ok(PlatformSnapshot {
+        generated,
+        days,
+        events: events.into_iter().map(|(_, _, json)| json).collect(),
+    })
+}
+
+/// The snapshots of a folder (`api/platforms/`) whose key (`<hex>.json`) isn't one of `keys` any more: a
+/// key taken out of .env stops being served. Returns how many it removed
+pub fn remove_stale(dir: &std::path::Path, keys: &[String]) -> std::io::Result<usize> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let path = entry?.path();
+        let stale = path.extension().is_some_and(|x| x == "json")
+            && path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|k| !keys.iter().any(|key| key == k));
+        if stale {
+            std::fs::remove_file(&path)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +411,193 @@ mod tests {
         assert!(json["rate"].is_null());
         assert_eq!(json["nodeOrders"][0]["takenAt"], 600);
         assert!(json["btcUsd"][format!("{pk}:a")].get("ref").is_none());
+    }
+
+    /// A kind 35353 event of `keys` with these tags (besides d)
+    fn p2p(keys: &Keys, d: &str, tags: &[(&str, &str)], at: u64) -> Event {
+        EventBuilder::new(Kind::from_u16(35353), "")
+            .tags(std::iter::once(Tag::identifier(d)).chain(tags.iter().map(|(k, v)| Tag::parse([*k, *v]).unwrap())))
+            .custom_created_at(Timestamp::from_secs(at))
+            .finalize(keys)
+            .unwrap()
+    }
+
+    fn deletion(keys: &Keys, ds: &[&str], at: u64) -> Event {
+        let pk = keys.public_key().to_hex();
+        EventBuilder::new(Kind::from_u16(5), "")
+            .tags(
+                ds.iter()
+                    .map(|d| Tag::parse(["a", &format!("35353:{pk}:{d}")]).unwrap())
+                    .chain([Tag::parse(["k", "35353"]).unwrap()]),
+            )
+            .custom_created_at(Timestamp::from_secs(at))
+            .finalize(keys)
+            .unwrap()
+    }
+
+    const DAY: u64 = 86_400;
+    const GENERATED: u64 = 100 * DAY;
+    const TRADE: &[(&str, &str)] = &[("z", "trade")];
+    const PENDING: &[(&str, &str)] = &[("z", "order"), ("s", "pending")];
+
+    #[tokio::test]
+    async fn platform_snapshot_trades_of_the_window_open_orders_and_their_deletions() {
+        use crate::store::tests::platforms_store;
+        let platform = Keys::generate();
+        let other = Keys::generate();
+        let store = platforms_store(&[], &[platform.public_key(), other.public_key()]).await;
+        let g = GENERATED;
+        // Two versions in the same second: the greater id wins, as newerDoc in shared/p2p.js
+        let tie_a = p2p(&platform, "t-tie", &[("z", "trade"), ("fa", "1")], g - DAY);
+        let tie_b = p2p(&platform, "t-tie", &[("z", "trade"), ("fa", "2")], g - DAY);
+        let tie = if tie_a.id > tie_b.id { &tie_a } else { &tie_b };
+        let trade_old_version = p2p(&platform, "t-new", TRADE, g - 2 * DAY);
+        let trade_new_version = p2p(&platform, "t-new", &[("z", "trade"), ("fa", "9")], g - DAY);
+        let in_window = p2p(&platform, "t-in", TRADE, g - 6 * DAY);
+        let out_of_window = p2p(&platform, "t-out", TRADE, g - 8 * DAY);
+        let deleted_trade = p2p(&platform, "t-del", TRADE, g - 3 * DAY);
+        let its_deletion = deletion(&platform, &["t-del"], g - 3 * DAY + 10);
+        let deletion_out = deletion(&platform, &["t-out"], g - 8 * DAY + 10);
+        // Open orders: an old one still open (published before the window), without expiration
+        let open_old = p2p(&platform, "o-open", PENDING, g - 9 * DAY);
+        let open_until = p2p(
+            &platform,
+            "o-until",
+            &[("z", "order"), ("s", "pending"), ("expires_at", &(g + 60).to_string())],
+            g - DAY,
+        );
+        let expired_at = p2p(
+            &platform,
+            "o-exp1",
+            &[("z", "order"), ("s", "pending"), ("expires_at", &g.to_string())],
+            g - DAY,
+        );
+        let expired_nip40 = p2p(
+            &platform,
+            "o-exp2",
+            &[
+                ("z", "order"),
+                ("s", "pending"),
+                ("expires_at", &(g + 600).to_string()),
+                ("expiration", &(g - 1).to_string()),
+            ],
+            g - DAY,
+        );
+        // "0" is no expiration (shared/p2p.js)
+        let zero = p2p(
+            &platform,
+            "o-zero",
+            &[("z", "order"), ("s", "pending"), ("expires_at", "0")],
+            g - DAY,
+        );
+        // Taken: its newest version isn't pending
+        let taken_pending = p2p(&platform, "o-taken", PENDING, g - 2 * DAY);
+        let taken = p2p(&platform, "o-taken", &[("z", "order"), ("s", "success")], g - DAY);
+        // Republished: only the newest pending version
+        let first = p2p(&platform, "o-again", PENDING, g - 2 * DAY);
+        let again = p2p(
+            &platform,
+            "o-again",
+            &[("z", "order"), ("s", "pending"), ("fa", "5")],
+            g - DAY,
+        );
+        // Deleted after it was published, and one deleted only before its newest version
+        let deleted_order = p2p(&platform, "o-del", PENDING, g - 2 * DAY);
+        let order_deletion = deletion(&platform, &["o-del"], g - 2 * DAY + 5);
+        let back = p2p(&platform, "o-back", PENDING, g - DAY);
+        let earlier_deletion = deletion(&platform, &["o-back"], g - DAY - 5);
+        // Another key: nothing of it
+        let others_trade = p2p(&other, "t-in", TRADE, g - DAY);
+        let others_order = p2p(&other, "o-x", PENDING, g - DAY);
+        for ev in [
+            &tie_a,
+            &tie_b,
+            &trade_old_version,
+            &trade_new_version,
+            &in_window,
+            &out_of_window,
+            &deleted_trade,
+            &its_deletion,
+            &deletion_out,
+            &open_old,
+            &open_until,
+            &expired_at,
+            &expired_nip40,
+            &zero,
+            &taken_pending,
+            &taken,
+            &first,
+            &again,
+            &deleted_order,
+            &order_deletion,
+            &back,
+            &earlier_deletion,
+            &others_trade,
+            &others_order,
+        ] {
+            assert_eq!(store.store("wss://a", ev, 1).await.unwrap(), crate::store::Stored::New);
+        }
+        let snap = build_platform(store.pool(), &platform.public_key().to_hex(), 7, g as i64)
+            .await
+            .unwrap();
+        let json: Value = serde_json::from_str(&snap.to_json()).unwrap();
+        assert_eq!(
+            (
+                json["version"].as_u64(),
+                json["generated"].as_u64(),
+                json["days"].as_u64()
+            ),
+            (Some(1), Some(g), Some(7))
+        );
+        let ids: Vec<String> = json["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap().to_string())
+            .collect();
+        let mut want: Vec<&Event> = vec![
+            tie,
+            &trade_new_version,
+            &in_window,
+            &deleted_trade,
+            &its_deletion,
+            &open_old,
+            &open_until,
+            &zero,
+            &again,
+            &back,
+        ];
+        // Newest first, ties by the greater id
+        want.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
+        let want: Vec<String> = want.iter().map(|e| e.id.to_hex()).collect();
+        assert_eq!(ids, want);
+        // Signed events as archived: each one verifies
+        for e in json["events"].as_array().unwrap() {
+            assert!(Event::from_json(e.to_string()).unwrap().verify().is_ok());
+        }
+        // A longer window takes the older trade, and the deletion of it
+        let wide = build_platform(store.pool(), &platform.public_key().to_hex(), 30, g as i64)
+            .await
+            .unwrap();
+        let wide = wide.to_json();
+        assert!(wide.contains(&out_of_window.id.to_hex()) && wide.contains(&deletion_out.id.to_hex()));
+        // Nothing archived of a key: an empty snapshot
+        let none = build_platform(store.pool(), &Keys::generate().public_key().to_hex(), 7, g as i64)
+            .await
+            .unwrap();
+        assert!(none.events.is_empty());
+    }
+
+    #[test]
+    fn stale_platform_snapshots_are_removed() {
+        let dir = std::env::temp_dir().join(format!("tasak-stale-{}", std::process::id()));
+        assert_eq!(remove_stale(&dir, &[]).unwrap(), 0, "no folder yet: nothing to do");
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["kept.json", "gone.json", "notes.txt"] {
+            std::fs::write(dir.join(f), "{}").unwrap();
+        }
+        assert_eq!(remove_stale(&dir, &["kept".to_string()]).unwrap(), 1);
+        assert!(dir.join("kept.json").exists() && !dir.join("gone.json").exists() && dir.join("notes.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -196,7 +196,7 @@ its ES modules and the page shows a warning instead. `tasak` generates the files
 again after changing `.env` or `shared/`. Two ways to publish it:
 
 - **With the tasaK server:** with Docker (see [Docker](#docker) and the [step by step](#step-by-step-on-a-server)) or run `tasak` all the time and put a web server with HTTPS (nginx, Caddy…)
-  in front of it. It only serves files (GET and HEAD, nothing that receives data) and listens on
+  in front of it, with compression on (gzip or zstd: the snapshots are JSON). It only serves files (GET and HEAD, nothing that receives data) and listens on
   `127.0.0.1:8765` by default (`LISTEN`). It also archives the node's events (see [Archive](#archive))
   and publishes the Tasa K (see [Published rate](#published-rate)).
 - **As a static site:** run `tasak build` and publish the `web/` folder, which has everything the site
@@ -220,8 +220,10 @@ docker compose logs -f tasak
   `127.0.0.1`: the HTTPS proxy is what faces the internet.
 - The archive lives in the `tasak-data` volume (`/data`): keep it, it is the history the relays forget.
 - `--profile https` adds Caddy (`Caddyfile`), with an automatic certificate for `DOMAIN` (which must
-  point to the machine; ports 80 and 443) and compression. Without `DOMAIN`, `https://localhost`. With
-  your own proxy, leave it out and point it at `127.0.0.1:8765`.
+  point to the machine; ports 80 and 443) and compression (`encode zstd gzip`). Without `DOMAIN`,
+  `https://localhost`. With your own proxy, leave it out, point it at `127.0.0.1:8765` and turn on its
+  compression (gzip or zstd): `tasak` doesn't compress, and a busy platform's snapshot is about 1 MB
+  compressed instead of 4.4 MB for 7 days.
 - Logo or icon files (`LOGO`, `FAVICON`) go in `web/` before building the image.
 - After updating the repository: `docker compose up -d --build`.
 - Without building: each release also publishes the image, `ghcr.io/forte11cuba/tasak:X.Y.Z` (and
@@ -272,8 +274,9 @@ OTHER_MOSTRO_PUBKEYS="
 | `MOSTRO_PUBKEYS` | Nodes to show, in hex or npub, comma separated (required): the site's, archived and part of its Tasa K |
 | `OTHER_MOSTRO_PUBKEYS` | Other nodes visitors can pick in the node selector, in this order, hex or npub (optional): read live from the relays, not archived nor part of the site's Tasa K. The example has the Mostro app's other trusted nodes |
 | `PLATFORMS` | Other P2P platforms whose orders and trades the server archives (optional): one per line, a name you choose and its keys, `name: npub1…, npub1…`. It archives their kind 38383 (bitcoin, NIP-69) and 35353 (other assets, proposed in [nostr-protocol/nips#2541](https://github.com/nostr-protocol/nips/pull/2541)) events and the deletions of those trades. They are not part of the Tasa K: the node selector offers each one with its own rate (see [Other platforms](#other-platforms)) |
-| `OTHER_PLATFORMS` | Other P2P platforms read live from the relays, like `OTHER_MOSTRO_PUBKEYS` (optional): same format as `PLATFORMS`, not archived. A name or a key only once in both lists. Offered in the node selector like `PLATFORMS` |
+| `OTHER_PLATFORMS` | Other P2P platforms read live from the relays, like `OTHER_MOSTRO_PUBKEYS` (optional): same format as `PLATFORMS`, not archived, and their page asks the relays for no more than `PLATFORM_SNAPSHOT_DAYS` days. A name or a key only once in both lists. Offered in the node selector like `PLATFORMS` |
 | `PLATFORM_HIDDEN_PAYMENT_METHODS` | Payment methods never chosen by default on each platform's page, whose rate is of one method at a time (optional): one per line, the platform's name as in `PLATFORMS` or `OTHER_PLATFORMS` and its methods as it publishes them, `name: method, method`. Visitors can still choose them; `Pruebas` is never the default. Methods it doesn't publish are ignored; a name that isn't a platform is an error |
+| `PLATFORM_SNAPSHOT_DAYS` | Days of trades in the snapshot the server writes for each key of `PLATFORMS` (`/api/platforms/<pubkey>.json`, see [Published rate](#published-rate)), a whole number from 1 (default 7; anything else is an error on start). Without a snapshot (`OTHER_PLATFORMS`, a static site, `ARCHIVE=false`) a platform's page asks the relays for no more than these days. It limits what is served, not what is archived: raising it takes effect at once |
 | `RELAYS` | Relays to connect to, comma separated (required; `wss://`) |
 | `FIAT` | Currency shown on load (empty = the most traded one on the node) |
 | `TIMEZONE` | No longer used: dates and candles are in each visitor's own time zone (see [Tasa K](#tasa-k)). If an older `.env` still has it, `tasak` warns when it starts; remove it |
@@ -439,9 +442,18 @@ That page works like a node's, with these differences:
   «—», last.
 - **No sats nor dollar price**: the pair is the asset's (`QUSD/CUP`), the volume is in the currency and the
   asset, and there is no reference price.
-- **Read live in the browser**: the whole history the relays keep of its trades, available orders and
-  deletions, as with the nodes, page by page with a pause (relays cut off clients that ask too fast). A
-  relay that refuses kind 35353 doesn't count as down. This site doesn't sign a platform's rate.
+- **Its last `PLATFORM_SNAPSHOT_DAYS` days** (7 by default) of trades, its available orders and the
+  deletions of those trades, verified in the browser. For a platform of `PLATFORMS` the page loads them
+  first from the server's snapshot (`/api/platforms/<pubkey>.json`) and verifies each signature newest
+  first, a batch at a time without blocking the page (the status says «verifying…» until it ends; only
+  what is verified is shown); then it asks the relays only for what is newer, from an hour before the
+  snapshot's newest verified event, with every new version of the orders, so one taken or canceled
+  meanwhile leaves the book. It warns «⚠ N missing» if the relays have trades of that hour the snapshot
+  lacks (only that hour can be compared: nothing older is asked of the relays). Without a snapshot
+  (`OTHER_PLATFORMS`, a static site, `ARCHIVE=false`, or if it fails) it reads them from the relays,
+  page by page with a pause (relays cut off clients that ask too fast), the trades and deletions no
+  further back than those days and the available orders whole. A relay that refuses kind 35353 doesn't
+  count as down. This site doesn't sign a platform's rate.
 
 ## Security
 
@@ -500,6 +512,8 @@ With `PLATFORMS` it also stores in `events` every version of the other platforms
 (kinds 38383 and 35353) and the deletion requests of their trades. They never enter `orders` nor the Tasa
 K. Nodes and platforms each have their own subscription and catch-up: a relay that refuses kind 35353
 still sends the nodes' events, and a platform added later gets the whole history the relays still have.
+The archive keeps all of it; `PLATFORM_SNAPSHOT_DAYS` only limits what each platform's snapshot serves
+(see [Published rate](#published-rate)).
 
 To run it as a service that starts by itself, see `server/tasak.service`. The daily files of the old
 JavaScript archiver (`{"relay", "recibido", "evento"}` lines) can be imported; importing twice changes
@@ -544,6 +558,13 @@ minutes, if a relay doesn't answer), so that an order signed on the relays never
   signed events of the completed orders (all their versions), the newest `mostro-rates` and the node's
   information, the unsigned orders of the node's database, each order's BTC/USD with its source, and the
   newest signed rate. The open orders aren't in it: the order book comes live from the relays.
+- **`/api/platforms/<pubkey>.json`**, one per key of `PLATFORMS` (its public key in hex, not the name of
+  `.env`): `{version, generated, days, events}`, the signed events as archived, newest first: the newest
+  version of each trade published in the last `PLATFORM_SNAPSHOT_DAYS` days, the newest version of each
+  order that is still pending, hasn't expired and wasn't deleted, and the deletions of those trades. The
+  server only selects them; the page reads and verifies them as those of the relays. The file of a key no
+  longer in `.env` is removed when `tasak` starts. 7 days of a busy platform (about a thousand trades a
+  day) are about 4.4 MB, 1 MB compressed.
 
 When there is a key, its public key goes into `config.js` (`ratePubkey`), for the site to check who
 signed the rate, and the FAQ («Who signs the Tasa K and how do I check it?») shows it as npub, so that
@@ -590,8 +611,8 @@ itself through the premiums.
 | `server/` | the tasaK server in Rust (`tasak`): reads `.env`, generates `web/config.js`, serves `web/` and archives the node's events; its systemd service is `server/tasak.service`. `src/logic/` is the logic of `shared/` in Rust, checked with the same vectors (`server/tests/shared_vectors.rs`); `server/tests/config-cases.json` is the `web/config.js` each `.env` must give (`cargo test`) |
 | `Dockerfile`, `docker-compose.yml`, `Caddyfile` | the Docker image (`tasak` with `web/` and `shared/`) and an example deployment, with Caddy for HTTPS (see [Docker](#docker)) |
 | `.github/workflows/release.yml` | publishes a version when a `vX.Y.Z` tag is pushed (it must match `server/Cargo.toml`): the static binaries and the Docker image (amd64 and arm64, in GHCR), after checking that they run; run by hand, or in a pull request that changes it, it only builds and checks |
-| `.github/workflows/ci.yml` | the checks run on every pull request and every push to `main`: `cargo fmt`, `clippy` and `cargo test` of the server, `node --test` of `shared/` and `web/test/`, `tools/reference.mjs` and `tools/snapshot.mjs` in headless Chrome (after `tasak build`), and the Docker image (it builds, starts and serves the site) |
-| `tools/` | development checks in headless Chrome (Node, no dependencies); `node tools/reference.mjs` checks that `web/` computes the values in `shared/test/expected.json` from fixed data, without the server; `node tools/snapshot.mjs`, with a server's snapshot and a signed rate |
+| `.github/workflows/ci.yml` | the checks run on every pull request and every push to `main`: `cargo fmt`, `clippy` and `cargo test` of the server, `node --test` of `shared/` and `web/test/`, `tools/reference.mjs`, `tools/snapshot.mjs` and `tools/platform-snapshot.mjs` in headless Chrome (after `tasak build`), and the Docker image (it builds, starts and serves the site) |
+| `tools/` | development checks in headless Chrome (Node, no dependencies); `node tools/reference.mjs` checks that `web/` computes the values in `shared/test/expected.json` from fixed data, without the server; `node tools/snapshot.mjs`, with a server's snapshot and a signed rate; `node tools/platform-snapshot.mjs`, a platform's page with and without its snapshot |
 
 ## Languages
 

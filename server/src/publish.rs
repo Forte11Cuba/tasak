@@ -24,6 +24,8 @@ pub const EVERY: Duration = Duration::from_secs(5 * 60);
 pub const FIRST_WAIT: Duration = Duration::from_secs(3 * 60);
 /// The event expires after two intervals: a stale one disappears from the relays
 pub const EXPIRES: i64 = 10 * 60;
+/// The platforms' snapshots, inside web/api/
+pub const PLATFORMS_DIR: &str = "platforms";
 
 /// What the site's configuration says about the rate
 #[derive(Debug, Clone)]
@@ -329,15 +331,26 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-/// Every 5 minutes: computes the rate, publishes the event (with `keys`) and writes `tasa.json` and
-/// `snapshot.json` into `api_dir`. The first time, once `ready` (`orders` has what the relays had when
-/// tasak started) or after `first_wait`. Runs until the task is dropped
+/// Where the files go and which snapshots besides the site's
+#[derive(Debug, Clone)]
+pub struct Output {
+    /// web/api/
+    pub dir: PathBuf,
+    /// The keys of PLATFORMS (hex): one `platforms/<key>.json` each
+    pub platforms: Vec<String>,
+    /// PLATFORM_SNAPSHOT_DAYS
+    pub platform_days: u32,
+}
+
+/// Every 5 minutes: computes the rate, publishes the event (with `keys`) and writes `tasa.json`,
+/// `snapshot.json` and each platform's snapshot into `out.dir`. The first time, once `ready` (`orders`
+/// has what the relays had when tasak started) or after `first_wait`. Runs until the task is dropped
 pub async fn run(
     pool: SqlitePool,
     rules: Rules,
     relays: Vec<String>,
     keys: Option<nostr_sdk::prelude::Keys>,
-    api_dir: PathBuf,
+    out: Output,
     mut ready: tokio::sync::watch::Receiver<bool>,
     first_wait: Duration,
 ) {
@@ -377,7 +390,7 @@ pub async fn run(
                     }
                     let text =
                         serde_json::to_string_pretty(&api(&rate, t, event_id, pubkey.clone())).expect("serializable");
-                    write(&api_dir.join("tasa.json"), &text);
+                    write(&out.dir.join("tasa.json"), &text);
                 }
                 None => tracing::info!("publish: no completed orders yet"),
             },
@@ -385,10 +398,19 @@ pub async fn run(
         }
         match crate::snapshot::build(&pool, last_event.clone(), t).await {
             Ok(snapshot) => write(
-                &api_dir.join("snapshot.json"),
+                &out.dir.join("snapshot.json"),
                 &serde_json::to_string(&snapshot).expect("serializable"),
             ),
             Err(e) => tracing::warn!("publish: snapshot: {e}"),
+        }
+        for key in &out.platforms {
+            match crate::snapshot::build_platform(&pool, key, out.platform_days, t).await {
+                Ok(snapshot) => write(
+                    &out.dir.join(PLATFORMS_DIR).join(format!("{key}.json")),
+                    &snapshot.to_json(),
+                ),
+                Err(e) => tracing::warn!("publish: snapshot of the platform {key}: {e}"),
+            }
         }
         tokio::time::sleep(EVERY).await;
     }
@@ -438,6 +460,14 @@ mod tests {
     }
 
     const NOW: i64 = 1_000_000;
+
+    fn output(dir: PathBuf) -> Output {
+        Output {
+            dir,
+            platforms: vec![],
+            platform_days: 7,
+        }
+    }
 
     #[tokio::test]
     async fn the_signed_event_reaches_a_relay_and_verifies() {
@@ -587,7 +617,7 @@ mod tests {
         let (_ready, rx) = tokio::sync::watch::channel(true);
         let pool = store.pool().clone();
         let d = ready_dir.clone();
-        let task = tokio::spawn(run(pool, rules(), vec![], None, d, rx, Duration::from_secs(60)));
+        let task = tokio::spawn(run(pool, rules(), vec![], None, output(d), rx, Duration::from_secs(60)));
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(snapshot(&ready_dir), "ready: published at once");
         task.abort();
@@ -601,7 +631,7 @@ mod tests {
             rules(),
             vec![],
             None,
-            d,
+            output(d),
             rx,
             Duration::from_millis(800),
         ));

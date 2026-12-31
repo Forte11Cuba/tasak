@@ -143,10 +143,16 @@ export function fetchProfiles({ urls, authors, verify, ms = 8000 }) {
 // query and with a pause between pages, since relays cut off clients that ask too fast. A relay that
 // refuses the kind (CLOSED, e.g. «kind not allowed») is `refused`, not down: it isn't retried and doesn't
 // count. Only events of `author`, of those kinds and with a valid signature are handed over
-// (onEvent(ev, live)).
+// (onEvent(ev, live)); `has(id)`: whether the page already has it (from the server's snapshot: not
+// checked again).
+// With the server's snapshot, `resumeFrom` is the created_at of its newest event (verified): every relay
+// starts as on a reconnection, asking only for what is newer (with an hour of margin) and for every new
+// version of the orders, so an order of the snapshot taken or canceled meanwhile leaves the book. Without
+// one, `historyFrom` (unix s) bounds the history of trades and deletions; the available orders are always
+// asked for whole, as they are only the pending ones.
 const PAGE_PAUSE = 1000;
 const LOADING_MS = 120 * 1000;
-export function createPlatformPool({ urls, author, verify, onEvent, onUpdate, onStatus }) {
+export function createPlatformPool({ urls, author, verify, has = () => false, resumeFrom = 0, historyFrom = 0, onEvent, onUpdate, onStatus }) {
   const pool = {
     live: 0,         // relays with the history loaded and subscribed live
     refused: 0,      // relays that don't accept kind 35353
@@ -164,10 +170,12 @@ export function createPlatformPool({ urls, author, verify, onEvent, onUpdate, on
   const openedAt = Date.now();
   const withData = new Set();   // relays whose history brought events of the platform
   const seen = new Set();
-  let newest = 0;   // created_at of the newest kind 35353 accepted (author and signature checked)
+  // created_at of the newest kind 35353 accepted (author and signature checked), or of the snapshot's newest
+  let newest = resumeFrom > 0 ? resumeFrom : 0;
   // Relays that got to the end of their history: on reconnecting, only what is newer. One that was cut
-  // off while paging starts again from the beginning, or the older part would be lost
-  const completed = new Set();
+  // off while paging starts again from the beginning, or the older part would be lost. With a snapshot,
+  // all of them from the start: its history is the snapshot's
+  const completed = new Set(newest ? urls : []);
   // The history, one query after another: available orders first (a page or two: the relay keeps only
   // the newest version of each, so those still pending), so the order book doesn't wait for the trades;
   // then the trades and the deletions of its trades
@@ -177,7 +185,7 @@ export function createPlatformPool({ urls, author, verify, onEvent, onUpdate, on
     { kinds: [5], '#k': ['35353'] },
   ];
   const accept = ev => {
-    if (!ev || seen.has(ev.id) || ev.pubkey !== author || ![0, 5, 35353].includes(ev.kind)) return false;
+    if (!ev || seen.has(ev.id) || has(ev.id) || ev.pubkey !== author || ![0, 5, 35353].includes(ev.kind)) return false;
     if (verify && !verify(ev)) { pool.rejected++; return false; }
     seen.add(ev.id);
     return true;
@@ -196,9 +204,13 @@ export function createPlatformPool({ urls, author, verify, onEvent, onUpdate, on
     const since = resume ? { since: newest - 3600 } : {};
     const steps = resume ? [{ kinds: [35353], '#z': ['order'] }, ...HISTORY.slice(1)] : HISTORY;
     const sub = () => `h${step}-${page}`;
+    // The history of trades and deletions, not further back than historyFrom (without a snapshot); the
+    // available orders (#s: pending) whole
+    const bounded = () => !resume && historyFrom > 0 && !steps[step]['#s'];
     const ask = () => {
       count = 0; fresh = 0; oldest = Infinity;
-      ws.send(JSON.stringify(['REQ', sub(), { ...steps[step], authors: [author], ...since, limit: PAGE, ...(until ? { until } : {}) }]));
+      const from = bounded() ? { since: historyFrom } : since;
+      ws.send(JSON.stringify(['REQ', sub(), { ...steps[step], authors: [author], ...from, limit: PAGE, ...(until ? { until } : {}) }]));
     };
     ws.onopen = () => {
       ws.send(JSON.stringify(['REQ', 'meta', { kinds: [0], authors: [author] }]));
@@ -228,8 +240,10 @@ export function createPlatformPool({ urls, author, verify, onEvent, onUpdate, on
         // The next page. Several events can share a second (a platform publishes in batches) and a page
         // can end in the middle of them: the next one asks again up to that second, included, and goes
         // below it only once it brings nothing new. Until a page comes back empty or with nothing new
-        if (fresh > 0) { until = oldest; page++; }
-        else if (count > 0 && until === oldest) { until = oldest - 1; page++; }
+        // A relay that ignores `since` and pages past historyFrom: that step is over
+        const past = bounded() && oldest < historyFrom;
+        if (fresh > 0 && !past) { until = oldest; page++; }
+        else if (count > 0 && until === oldest && !past) { until = oldest - 1; page++; }
         else { step++; page = 0; until = null; }
         if (step < steps.length) { setTimeout(() => ws.readyState === 1 && ask(), PAGE_PAUSE); return; }
         goLive();

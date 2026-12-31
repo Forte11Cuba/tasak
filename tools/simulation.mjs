@@ -1,6 +1,8 @@
 // What the checks in tools/ simulate in the page, before any of its scripts: the clock (FIX.now), relays
-// holding FIX.events, Coinbase (FIX.btcusd), Yadio (FIX.yadio) and the server's snapshot (FIX.snapshot;
-// without it, the site has no server). Nothing leaves the machine.
+// holding FIX.events (FIX.relaysDown: none answers), Coinbase (FIX.btcusd), Yadio (FIX.yadio) and the
+// server's snapshots (FIX.snapshot, and FIX.platformSnapshots: platform key -> its snapshot; without them,
+// the site has no server). Nothing leaves the machine; window.tasakFetches lists what the site asked its
+// own server for.
 // Runs in the page, so it can't use anything outside its own body
 export function simulation(FIX) {
   const NOW = FIX.now * 1000;
@@ -20,7 +22,7 @@ export function simulation(FIX) {
     constructor(url) {
       this.url = url;
       this.readyState = 0;
-      setTimeout(() => { this.readyState = 1; this.onopen?.({}); });
+      if (!FIX.relaysDown) setTimeout(() => { this.readyState = 1; this.onopen?.({}); });
     }
     send(text) {
       const [type, id, ...filters] = JSON.parse(text);
@@ -47,8 +49,14 @@ export function simulation(FIX) {
   window.fetch = async (url, ...rest) => {
     const u = new URL(String(url), location.href);
     // The server's snapshot; without FIX.snapshot, a site without its server, whatever web/api/ holds
+    if (u.origin === location.origin && u.pathname.includes('/api/')) (window.tasakFetches ||= []).push(u.pathname);
     if (u.origin === location.origin && u.pathname.endsWith('/api/snapshot.json')) {
       return FIX.snapshot ? json(FIX.snapshot) : new Response('', { status: 404 });
+    }
+    const platform = u.origin === location.origin && u.pathname.match(/\/api\/platforms\/([0-9a-f]{64})\.json$/);
+    if (platform) {
+      const snap = FIX.platformSnapshots?.[platform[1]];
+      return snap ? json(snap) : new Response('', { status: 404 });
     }
     if (u.hostname === 'api.yadio.io') return json(FIX.yadio);
     if (u.hostname === 'api.exchange.coinbase.com') {

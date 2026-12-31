@@ -158,6 +158,20 @@ impl Store {
             .bind(ev.as_json())
             .execute(&mut *tx)
             .await?;
+            if let Some(row) = P2pRow::of(ev) {
+                sqlx::query(
+                    "INSERT OR IGNORE INTO p2p_index (id, pubkey, d, z, s, created_at, expires) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(&id)
+                .bind(ev.pubkey.to_hex())
+                .bind(row.d)
+                .bind(row.z)
+                .bind(row.s)
+                .bind(ev.created_at.as_secs() as i64)
+                .bind(row.expires)
+                .execute(&mut *tx)
+                .await?;
+            }
             if let Some((key, print)) = meta {
                 last_meta.insert(key, print);
             }
@@ -201,6 +215,48 @@ impl Store {
             .execute(&self.pool)
             .await?;
         Ok(r.rows_affected() > 0)
+    }
+}
+
+/// What `p2p_index` keeps of a kind 35353 event, read as migrations/0004_p2p_index.sql reads the events
+/// archived before it: the first tag of each name; a time only if it is a whole number of digits above
+/// zero (0 = none). None for other kinds and without a d tag
+struct P2pRow {
+    d: String,
+    z: Option<String>,
+    s: Option<String>,
+    expires: Option<i64>,
+}
+
+impl P2pRow {
+    fn of(ev: &Event) -> Option<Self> {
+        if ev.kind.as_u16() != ASSETS {
+            return None;
+        }
+        let first = |name: &str| {
+            ev.tags
+                .iter()
+                .map(|t| t.as_slice())
+                .find(|t| t.first().map(String::as_str) == Some(name))
+                .and_then(|t| t.get(1).cloned())
+        };
+        let time = |name: &str| {
+            first(name)
+                .filter(|v| (1..=18).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|&t| t > 0)
+        };
+        let d = ev.tags.identifier().filter(|d| !d.is_empty())?;
+        let expires = match (time("expires_at"), time("expiration")) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        Some(Self {
+            d,
+            z: first("z"),
+            s: first("s"),
+            expires,
+        })
     }
 }
 
@@ -459,5 +515,133 @@ pub mod tests {
         assert!(store.store_yadio(1, "https://y", "[]").await.unwrap());
         assert!(!store.store_yadio(1, "https://y", "[]").await.unwrap());
         assert!(store.store_yadio(2, "https://y", "[]").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_migration_indexes_the_archived_p2p_events_as_store_does() {
+        let platform = Keys::generate();
+        let tagged = |d: &str, tags: &[&[&str]], kind: u16, at: u64| {
+            EventBuilder::new(Kind::from_u16(kind), "")
+                .tags(
+                    (!d.is_empty() || kind == ASSETS)
+                        .then(|| Tag::identifier(d))
+                        .into_iter()
+                        .chain(tags.iter().map(|t| Tag::parse(t.iter().copied()).unwrap())),
+                )
+                .custom_created_at(Timestamp::from_secs(at))
+                .finalize(&platform)
+                .unwrap()
+        };
+        let events = [
+            tagged("t1", &[&["z", "trade"]], ASSETS, 1000),
+            // The first tag of each name; expires = the earliest time above zero
+            tagged(
+                "o1",
+                &[
+                    &["z", "order"],
+                    &["z", "trade"],
+                    &["s", "pending"],
+                    &["s", "canceled"],
+                    &["expires_at", "2000"],
+                    &["expiration", "1500"],
+                ],
+                ASSETS,
+                1001,
+            ),
+            tagged(
+                "o2",
+                &[
+                    &["z", "order"],
+                    &["s", "pending"],
+                    &["expires_at", "0"],
+                    &["expiration", "3000"],
+                ],
+                ASSETS,
+                1002,
+            ),
+            // Not times: none
+            tagged(
+                "o3",
+                &[&["z", "order"], &["expires_at", "12x"], &["expiration", "-5"]],
+                ASSETS,
+                1003,
+            ),
+            tagged(
+                "o4",
+                &[&["z", "order"], &["expires_at", "1234567890123456789"]],
+                ASSETS,
+                1004,
+            ),
+            // A tag without a value; another z
+            tagged("o5", &[&["z"], &["s", "paused"]], ASSETS, 1005),
+            tagged("o6", &[&["z", "other"]], ASSETS, 1006),
+            // Without a d tag, or an empty one: no row
+            tagged("", &[&["z", "trade"]], ASSETS, 1007),
+            // Bitcoin orders of a platform: not kind 35353
+            tagged("b1", &[&["s", "pending"]], ORDERS, 1008),
+        ];
+        let rows = |pool: SqlitePool| async move {
+            sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>, i64, Option<i64>)>(
+                "SELECT id, pubkey, d, z, s, created_at, expires FROM p2p_index ORDER BY created_at",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        // Stored by the archive
+        let store = platforms_store(&[], &[platform.public_key()]).await;
+        for ev in &events {
+            assert_eq!(store.store("wss://a", ev, 1).await.unwrap(), Stored::New);
+        }
+        let by_store = rows(store.pool().clone()).await;
+        // The same events in an archive from before the migration: 0004 fills the index the same way
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().in_memory(true))
+            .await
+            .unwrap();
+        for sql in [
+            include_str!("../migrations/0001_events.sql"),
+            include_str!("../migrations/0002_orders.sql"),
+            include_str!("../migrations/0003_node_orders.sql"),
+        ] {
+            sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+        }
+        for ev in &events {
+            sqlx::query(
+                "INSERT INTO events (id, pubkey, kind, created_at, d, received, json) VALUES (?, ?, ?, ?, ?, 1, ?)",
+            )
+            .bind(ev.id.to_hex())
+            .bind(ev.pubkey.to_hex())
+            .bind(i64::from(ev.kind.as_u16()))
+            .bind(ev.created_at.as_secs() as i64)
+            .bind(ev.tags.identifier())
+            .bind(ev.as_json())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::raw_sql(include_str!("../migrations/0004_p2p_index.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let by_migration = rows(pool).await;
+        assert_eq!(by_migration, by_store);
+        let summary: Vec<_> = by_store
+            .iter()
+            .map(|r| (r.2.as_str(), r.3.as_deref(), r.4.as_deref(), r.6))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("t1", Some("trade"), None, None),
+                ("o1", Some("order"), Some("pending"), Some(1500)),
+                ("o2", Some("order"), Some("pending"), Some(3000)),
+                ("o3", Some("order"), None, None),
+                ("o4", Some("order"), None, None),
+                ("o5", None, Some("paused"), None),
+                ("o6", Some("other"), None, None),
+            ]
+        );
     }
 }

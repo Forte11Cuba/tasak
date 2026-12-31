@@ -48,9 +48,13 @@ const CONFIG = (() => {
   const key = found && (qs.get('key') ? toHex(qs.get('key')) : found.keys[0]);
   const platform = found && found.keys.includes(key)
     ? { name: found.name, key, keys: found.keys, archived: found.archived, hiddenPaymentMethods: hiddenOf(found.name) } : null;
+  // Days of a platform's trades: those of its snapshot (PLATFORM_SNAPSHOT_DAYS) or, without one, how far
+  // back its page asks the relays
+  const days = Number(base.platformSnapshotDays);
   return {
     platforms,
     platform,
+    platformSnapshotDays: Number.isInteger(days) && days >= 1 ? days : 7,
     platformError: !!platformName && !platform,
     fromEnv: !!window.TASAK_CONFIG,
     // The URL changes the node: what describes the .env nodes doesn't apply (community, currency, signed

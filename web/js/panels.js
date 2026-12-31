@@ -25,21 +25,33 @@ export function setStatus(error) {
   if (state.refused) full.push(t(state.refused === 1 ? '1 relay no acepta los eventos de otras plataformas (kind 35353)'
     : '{n} relays no aceptan los eventos de otras plataformas (kind 35353)', { n: state.refused }));
   if (P) {
-    full.push(t('Operaciones y órdenes que guardan los relays, leídas en este navegador'));
+    // With its snapshot, the line of the server's data says it
+    if (!state.snapshotAt) full.push(t('Operaciones de los últimos {d} días y órdenes abiertas que guardan los relays, leídas en este navegador', { d: CONFIG.platformSnapshotDays }));
     if (p2p.ignored.size) full.push(t('{n} eventos ignorados por no seguir el formato del NIP', { n: p2p.ignored.size }));
   }
-  if (state.sigs === 'ok') { short.push('<span class="ok">✓</span>'); full.push(t('Firmas de los eventos verificadas en este navegador')); }
+  // A platform's snapshot is verified a batch at a time: until it ends, only what is verified is shown
+  if (state.sigs === 'ok' && state.verifying) {
+    short.push(t('verificando…'));
+    full.push(t('Verificando en este navegador las firmas de los datos del servidor: {done} de {total}; solo se muestra lo ya verificado',
+      { done: fmtInt(state.verifying.done), total: fmtInt(state.verifying.total) }));
+  } else if (state.sigs === 'ok') { short.push('<span class="ok">✓</span>'); full.push(t('Firmas de los eventos verificadas en este navegador')); }
   if (state.sigs === 'off') { short.push(`<span class="warn">${t('⚠ sin verificar')}</span>`); full.push(t('Firmas sin verificar: no cargó nostr-tools')); }
   if (state.snapshotAt) {
     const age = Date.now() / 1000 - state.snapshotAt;
     const ago = fmtAgo(age);
     // Only on hover while it is recent: in the header, as a warning, once the server is 10 min late
     if (age > 600) short.push(`<span class="warn">· ${esc(ago)}</span>`);
-    full.push(t('Datos del servidor de hace {t}: órdenes completadas, precios y {rate} firmada; lo nuevo llega de los relays', { t: ago, rate: CONFIG.rateName }));
+    full.push(P
+      ? t('Datos del servidor de hace {t}: operaciones de los últimos {d} días y órdenes abiertas; lo nuevo llega de los relays', { t: ago, d: state.snapshotDays })
+      : t('Datos del servidor de hace {t}: órdenes completadas, precios y {rate} firmada; lo nuevo llega de los relays', { t: ago, rate: CONFIG.rateName }));
   }
   if (state.snapshotMissing) {
     short.push(`<span class="warn">${t('⚠ faltan {n}', { n: state.snapshotMissing })}</span>`);
-    full.push(t('El servidor no tiene {n} órdenes completadas de los últimos días que sí están en los relays: se muestran igualmente', { n: state.snapshotMissing }));
+    // On a platform the relays are asked only for the hour before the snapshot's newest event: only that
+    // hour can be compared
+    full.push(P
+      ? t('El servidor no tiene {n} operaciones de la hora anterior a sus datos que sí están en los relays (solo esa hora se compara: lo anterior no se pide a los relays); se muestran igualmente', { n: state.snapshotMissing })
+      : t('El servidor no tiene {n} órdenes completadas de los últimos días que sí están en los relays: se muestran igualmente', { n: state.snapshotMissing }));
   }
   const rejected = state.rejected + state.snapshotRejected;
   if (rejected) { short.push(`<span class="warn">${t('⚠ {n} rechazados', { n: rejected })}</span>`); full.push(t('{n} eventos rechazados por firma no válida', { n: rejected })); }
@@ -327,8 +339,9 @@ export function renderBook(tasa, { asks, bids }, rateUsd) {
       <td class="num muted">${o.premium == null || (o.fixed && !P) ? '—' : (o.premium > 0 ? '+' : '') + o.premium + '%'}</td>
       <td>${pmCell(o)}</td>
     </tr>`;
-  // Open orders come only from the relays (the server's snapshot doesn't carry them)
-  const none = txt => `<tr class="none"><td colspan="4">${state.loading || !state.live ? t('Cargando…') : txt}</td></tr>`;
+  // Open orders come from the relays (the site's snapshot doesn't carry them); a platform's snapshot has
+  // them, so its book doesn't wait for a relay
+  const none = txt => `<tr class="none"><td colspan="4">${state.loading || (!state.live && !(P && state.snapshotAt)) ? t('Cargando…') : txt}</td></tr>`;
 
   // Best prices: the orders without price go last
   const bestAsk = asks.find(o => o.price != null), bestBid = bids.find(o => o.price != null);
