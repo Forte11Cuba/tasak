@@ -148,6 +148,7 @@ const EN = {
   'Mostrar volumen': 'Show volume',
   'Cargando órdenes de los relays…': 'Loading orders from relays…',
   'No hay órdenes completadas con estos filtros': 'No completed orders with these filters',
+  'Las órdenes con estos filtros no tienen precio en BTC/USD': 'The orders with these filters have no price in BTC/USD',
   'semana del {d}': 'week of {d}',
   'sin órdenes': 'no orders',
   'sin órdenes en las 24h anteriores': 'no orders in the previous 24h',
@@ -193,6 +194,8 @@ const EN = {
   'Precio fijo': 'Fixed price',
   'Precio de mercado del nodo + prima': "The node's market price + premium",
   'Sin precio en BTC/USD: hace falta una {rate} anterior para convertirlo': 'No price in BTC/USD: a previous {rate} is needed to convert it',
+  'Sin precio en BTC/USD: no había ninguna orden oficial anterior para convertirlo': 'No price in BTC/USD: there was no earlier official order to convert it',
+  'Convertido con la {rate} de {t} antes': 'Converted with the {rate} from {t} earlier',
   'Cuántos USD cuesta 1 BTC pagando en {f}: el precio de cada orden en BTC/{f} ÷ la {rate} en USD/{f} de ese momento':
     'How many USD 1 BTC costs paying in {f}: the price of each order in BTC/{f} ÷ the {rate} in USD/{f} at that moment',
   'Precios del nodo sin actualizar: los sigue usando hasta 30 min': "The node's prices are not updated: it keeps using them for up to 30 min",

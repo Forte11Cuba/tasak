@@ -15,6 +15,13 @@
 // It also opens «Depth» and checks that its cumulative amounts come from the order book the page computes
 // (depthCheck); expected.json doesn't change, the default view is still Price + Each order.
 //
+// Last, in BTC/USD (unpricedCheck), with two unsigned completed orders of a hidden method: one from before
+// the first official order has no Tasa K to convert it with, and one more than 24 h after an official
+// order (with none in between) is converted with that order's Tasa K. With only that method selected, the
+// header counts both and the executed orders list them, the first with price «—» and its tooltip, out of
+// the chart, the second priced and in it. It goes after extract(), so expected.json doesn't change; the
+// view is restored afterwards (for --screenshot) and the page loaded again.
+//
 // Then it loads the page again with the browser in another time zone (OTHER_ZONE): dates and candles
 // follow the visitor's zone, so the times shown and the chart's periods change, and must be those of
 // shared/ for that zone; the Tasa K, the prices and the orders must not change.
@@ -175,8 +182,11 @@ async function depthCheck() {
     const book = T.getBook(), c = T.depth.curve, at = `${T.state.fiat}/${unit}`;
     if (!c.points.length) { problems.push(`${at}: no points`); continue; }
     // The rate's row of the legend: in BTC/USD the line is at the current BTC/USD, not at the Tasa K
-    const label = document.querySelector('#depth .rate')?.closest('.row')?.textContent || '';
-    if (!label.includes(unit === 'btcusd' ? 'BTC/USD' : CONFIG.rateName)) problems.push(`${at}: the legend labels the rate's line «${label}»`);
+    // (depth.js leaves that row out without a rate)
+    if (c.rate != null) {
+      const label = document.querySelector('#depth .rate')?.closest('.row')?.textContent || '';
+      if (!label.includes(unit === 'btcusd' ? 'BTC/USD' : CONFIG.rateName)) problems.push(`${at}: the legend labels the rate's line «${label}»`);
+    }
     const priced = o => o.price != null;
     const inScale = o => priced(o) && o.price >= c.center / 2 && o.price <= c.center * 2;
     const noPrice = [...book.asks, ...book.bids].filter(o => !priced(o)).length;
@@ -201,6 +211,82 @@ async function depthCheck() {
   document.querySelector('[data-mode=line]').click();
   await settle();
   return { problems, seen };
+}
+
+// BTC/USD with two completed orders, unsigned, of a hidden method («Otros»), inside Coinbase's hours of the
+// fixtures (so they have their USD): `before`, two days before the first official order, without a Tasa K
+// to convert it; `gap`, 25 h after an official order with no other official one in the following 25 h,
+// converted with that order's Tasa K. With only that method selected, the header's count, the table's and
+// its rows are the same; `before` is the only order with price «—», with the tooltip that says why, and
+// isn't a point of the chart; `gap` has a price, says which Tasa K converted it and is a point
+async function unpricedCheck() {
+  const T = window.tasak;
+  const settle = async () => {
+    for (let i = 0; i < 100; i++) {
+      await T.rendering;
+      await new Promise(r => setTimeout(r, 20));
+      if (!T.renderQueued) { await T.rendering; return; }
+    }
+  };
+  const problems = [], H = 3600;
+  const node = CONFIG.mostros[0];
+  const { unit: unit0, tf: tf0, pmSel: pmSel0 } = T.state;
+  // The official orders' moments: the site's rules, as getOfficialTrades in index.js (the same modules
+  // the page loaded)
+  const load = p => import(new URL(p, location.href).href);
+  const [orders, pms, { HIDDEN_PM }] = await Promise.all(['shared/orders.js', 'shared/payment-methods.js', 'js/state.js'].map(load));
+  const now = Date.now() / 1000, all = [...T.state.orders.values()], nodes = new Set(CONFIG.mostros);
+  const keys = pms.pmStats(all, { fiat: T.state.fiat, nodes, now }).map(s => s.key);
+  const ofs = orders.getTrades(all, { fiat: T.state.fiat, nodes, pmSel: pms.defaultPmSelection(keys, HIDDEN_PM) }, p => p).map(o => o.ts);
+  const gapFrom = ofs.find((x, i) => (ofs[i + 1] ?? now) - x > 25 * H + 60);
+  const order = (d, ts) => {
+    T.store.add({
+      id: d.replace(/-/g, '').padEnd(64, '5'), pubkey: node, kind: 38383, created_at: ts, content: '', sig: '',
+      tags: [['d', d], ['k', 'sell'], ['f', T.state.fiat], ['s', 'success'], ['amt', '20000'], ['fa', '15000'],
+        ['pm', 'Método inventado de tasaK'], ['premium', '0'], ['y', 'mostro'], ['z', 'order']],
+    });
+    const key = `${node}:${d}`;
+    if (!T.state.orders.get(key)?.pmKeys.includes('Otros')) problems.push(`the store didn't take ${key} as one of «Otros»`);
+    return key;
+  };
+  const before = order('f0000000-0000-4000-8000-000000000055', ofs[0] - 2 * 86400);
+  const gap = gapFrom == null ? null : order('f0000000-0000-4000-8000-000000000056', gapFrom + 25 * H);
+  if (gap == null) problems.push(`the fixtures have no official order followed by 25 h without another (${ofs.length} official)`);
+  T.state.unit = 'btcusd';
+  T.state.tf = 0;
+  T.state.pmSel = new Set(['Otros']);
+  T.scheduleRender();
+  await settle();
+  const count = id => Number((document.getElementById(id)?.textContent.match(/\d[\d.,\s]*/) || ['NaN'])[0].replace(/\D/g, ''));
+  const rows = [...document.querySelectorAll('#trades tr[data-key]')];
+  const head = count('sVolSub'), hint = count('tradesHint');
+  if (!(head === hint && hint === rows.length)) problems.push(`orders: ${head} in the header, ${hint} in the table's hint, ${rows.length} rows`);
+  const points = new Set([...T.view.info.values()].map(p => p.order?.key));
+  const row = key => rows.find(r => r.dataset.key === key);
+  const unpriced = rows.filter(r => r.cells[1].textContent.trim() === '—');
+  const noPrice = 'Sin precio en BTC/USD: no había ninguna orden oficial anterior para convertirlo';
+  if (!row(before)) problems.push(`the order ${before} isn't in the table`);
+  if (unpriced.length !== 1 || unpriced[0].dataset.key !== before) {
+    problems.push(`rows with price «—»: ${unpriced.map(r => r.dataset.key).join(', ') || 'none'}, not only ${before}`);
+  } else if (!unpriced[0].cells[1].title.startsWith(noPrice + '\n')) {
+    problems.push(`its tooltip is «${unpriced[0].cells[1].title}»`);
+  }
+  if (points.has(before)) problems.push(`the order ${before} is a point of the chart`);
+  if (gap != null) {
+    const r = row(gap);
+    const converted = `Convertido con la ${CONFIG.rateName} de 25 h antes\n`;
+    if (!r) problems.push(`the order ${gap} isn't in the table`);
+    else if (r.cells[1].textContent.trim() === '—') problems.push(`the order ${gap}, 25 h after an official one, has no price`);
+    else if (!r.cells[1].title.startsWith(converted)) problems.push(`the tooltip of ${gap} is «${r.cells[1].title}»`);
+    if (!points.has(gap)) problems.push(`the order ${gap} isn't a point of the chart`);
+  }
+  const seen = `${rows.length} row(s), ${unpriced.length} with «—», ${T.view.info.size} point(s) in the chart`;
+  // Back to the default view: the two orders are of a hidden method, so they don't change it
+  Object.assign(T.state, { unit: unit0, tf: tf0, pmSel: pmSel0 });
+  T.scheduleRender();
+  await settle();
+  return { problems, seen: `${seen};`
+    + ` ${gap ? `one priced 25 h after the official order of ${new Date(gapFrom * 1000).toISOString()}` : 'no gap'}` };
 }
 
 // Paths where two JSON values differ (at most `max`)
@@ -236,6 +322,13 @@ try {
       process.exitCode = 1;
     }
     const page = await p.evaluate(`({ tz: CONFIG.tz, tag: document.getElementById('tzTag').textContent })`);
+    const unpriced = await p.evaluate(`(${unpricedCheck})()`);
+    if (unpriced.problems.length) {
+      console.error(`DIFFERENT in BTC/USD with orders of a hidden method (${timeZone}):\n  ${unpriced.problems.join('\n  ')}`);
+      process.exitCode = 1;
+    } else {
+      console.log(`BTC/USD with orders of a hidden method (${timeZone}): ${unpriced.seen}`);
+    }
     // Images of the node's profile are external: failing to load them is expected here
     const errors = p.errors.filter(e => !/ERR_NAME_NOT_RESOLVED|Failed to load resource/.test(e));
     if (errors.length) throw new Error(`errors in the page (${timeZone}):\n  ` + errors.join('\n  '));

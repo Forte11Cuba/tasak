@@ -278,8 +278,11 @@ function renderLegend(time) {
 
 const TF_SHORT = { 0: 'Orden', 3600: '1h', 14400: '4h', 86400: '1D', 604800: '1W', 2592000: '1M', 31536000: '1Y' };
 
-export function renderChart(trades) {
-  setEmpty(chartC, !trades.length, t(state.loading ? 'Cargando órdenes de los relays…' : 'No hay órdenes completadas con estos filtros'));
+// `emptyText`: what to say instead of «no completed orders» when there is nothing to draw (in BTC/USD,
+// when the table lists orders but none has a price)
+export function renderChart(trades, emptyText) {
+  setEmpty(chartC, !trades.length, state.loading ? t('Cargando órdenes de los relays…')
+    : emptyText ?? t('No hay órdenes completadas con estos filtros'));
   const mode = state.mode;
   if (mode === 'candles' && !state.tf) state.tf = 86400;   // candles need a period
   // A marker per point only in «Each order» (each one is an order): by period, the flat stretches without
