@@ -1,5 +1,6 @@
 // What the checks in tools/ simulate in the page, before any of its scripts: the clock (FIX.now), relays
-// holding FIX.events (FIX.relaysDown: none answers; FIX.cutPending: they give up on the available orders), Coinbase (FIX.btcusd), Yadio (FIX.yadio) and the
+// holding FIX.events (FIX.relaysDown: none answers; FIX.cutPending: they give up on the available orders;
+// FIX.cutPendingPaged: each one gives up once on a later page of them), Coinbase (FIX.btcusd), Yadio (FIX.yadio) and the
 // server's snapshots (FIX.snapshot, and FIX.platformSnapshots: platform key -> its snapshot; without them,
 // the site has no server). Nothing leaves the machine; window.tasakFetches lists what the site asked its
 // own server for.
@@ -32,6 +33,14 @@ export function simulation(FIX) {
       // FIX.cutPending: a relay that gives up on the available orders (#s), as one whose scan times out
       // (a number: only that many times, a passing error)
       if (FIX.cutPending && filters.some(f => f['#s']) && (FIX.cutPending === true || (window.tasakCuts = (window.tasakCuts || 0) + 1) <= FIX.cutPending)) {
+        setTimeout(() => this.onmessage?.({ data: JSON.stringify(['CLOSED', id, 'get event error: Scan timeout']) }));
+        return;
+      }
+      // FIX.cutPendingPaged: each relay gives up once on the available orders after their first page (a
+      // passing error halfway)
+      const cuts = (window.tasakPagedCuts ||= {});
+      if (FIX.cutPendingPaged && !cuts[this.url] && filters.some(f => f['#s'] && f.until != null)) {
+        cuts[this.url] = true;
         setTimeout(() => this.onmessage?.({ data: JSON.stringify(['CLOSED', id, 'get event error: Scan timeout']) }));
         return;
       }

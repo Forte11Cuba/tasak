@@ -207,7 +207,7 @@ export function createPlatformPool({ urls, author, verify, has = () => false, re
     try { ws = new WebSocket(url); } catch { return; }
     let step = 0, page = 0, count = 0, fresh = 0, oldest = Infinity, until = null, oldestOrder = Infinity;
     let isLive = false, refused = false, changed = false, noDeletions = false, closedByRelay = false;
-    const got = new Set();   // ids of this connection's history
+    const got = new Set();   // ids of the step being paged (whether a page brought anything new)
     const startedAt = Math.floor(Date.now() / 1000);
     // On reconnecting, only what is newer than what came, and every new version of the orders, not only
     // the pending ones: an order taken or canceled meanwhile must leave the book
@@ -225,6 +225,9 @@ export function createPlatformPool({ urls, author, verify, has = () => false, re
     const lowest = () => steps[step].kinds[0] === 5 ? Math.min(historyFrom, oldestOrder) : historyFrom;
     const ask = () => {
       count = 0; fresh = 0; oldest = Infinity;
+      // A step that starts (or starts again, as the available orders after an error): what earlier steps
+      // or attempts brought isn't «nothing new», or its first page would end it
+      if (page === 0) got.clear();
       const from = bounded() ? { since: lowest() } : since;
       ws.send(JSON.stringify(['REQ', sub(), { ...steps[step], authors: [author], ...from, limit: PAGE, ...(until ? { until } : {}) }]));
     };
@@ -239,11 +242,13 @@ export function createPlatformPool({ urls, author, verify, has = () => false, re
         if (d[1] === sub()) {
           count++;
           oldest = Math.min(oldest, d[2]?.created_at ?? Infinity);
-          if (steps[step]['#s']) oldestOrder = Math.min(oldestOrder, d[2]?.created_at ?? Infinity);
           if (d[2]?.id && !got.has(d[2].id)) { got.add(d[2].id); fresh++; withData.add(url); }
           // The available orders are asked for by their state alone and whole: anything else with that
           // tag (a trade, which would get past historyFrom) isn't taken from this query
           if (steps[step]['#s'] && !d[2]?.tags?.some?.(t => t[0] === 'z' && t[1] === 'order')) return;
+          // How far back the deletions go: only orders of the platform (not something else with that state,
+          // nor another author's). Also those already seen on another relay: this one may hold their deletion
+          if (steps[step]['#s'] && d[2].pubkey === author && Number.isFinite(d[2].created_at)) oldestOrder = Math.min(oldestOrder, d[2].created_at);
         }
         if (!accept(d[2])) return;
         if (d[2].kind === 35353) newest = Math.max(newest, d[2].created_at);

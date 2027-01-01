@@ -86,11 +86,11 @@ document.addEventListener('DOMContentLoaded', () => new MutationObserver(() => {
   if (v !== '—' && window.sawRates.at(-1) !== v) window.sawRates.push(v);
 }).observe(document.getElementById('sTasa'), { childList: true, characterData: true, subtree: true }));`;
 
-async function page({ snap = null, relayEvents = [], relaysDown = false, cutPending = false, archived = true, lang = 'es', ready } = {}) {
+async function page({ snap = null, relayEvents = [], relaysDown = false, cutPending = false, cutPendingPaged = false, archived = true, lang = 'es', ready } = {}) {
   const p = await chrome.newPage();
   await p.cmd('Emulation.setTimezoneOverride', { timezoneId: 'America/Havana' });
   await p.cmd('Emulation.setDeviceMetricsOverride', { width: 1500, height: 900, deviceScaleFactor: 1, mobile: false });
-  const FIX = { events: relayEvents, relaysDown, cutPending, now: NOW, btcusd: {}, yadio: {}, platformSnapshots: snap ? { [PK]: snap } : {} };
+  const FIX = { events: relayEvents, relaysDown, cutPending, cutPendingPaged, now: NOW, btcusd: {}, yadio: {}, platformSnapshots: snap ? { [PK]: snap } : {} };
   await p.cmd('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.TASAK_TEST_CONFIG = ${JSON.stringify(config(archived))};(${simulation})(${JSON.stringify(FIX)});${WATCH}`,
   });
@@ -104,6 +104,7 @@ async function page({ snap = null, relayEvents = [], relaysDown = false, cutPend
 // The page's state: its trades (not deleted), its book, the status and what it asked the relays
 const read = p => p.evaluate(`import('/shared/p2p.js').then(m => ({
   trades: [...tasak.p2p.docs.values()].filter(d => d.doc === 'trade' && !m.isDeleted(d, tasak.p2p.deletions)).map(d => d.key).sort(),
+  orders: [...tasak.p2p.docs.values()].filter(d => d.doc === 'order' && !m.isDeleted(d, tasak.p2p.deletions)).length,
   book: [...document.querySelectorAll('#book tr[data-key]')].map(tr => tr.dataset.key),
   bookText: document.getElementById('book').innerText,
   status: document.getElementById('status').innerText, statusTitle: document.getElementById('statusBox').title,
@@ -223,6 +224,16 @@ try {
   s = await read(p);
   check(s.book.length === 2, 'a passing error on the open orders: asked for again, the book has them', s.book);
   check(!s.trades.includes(`${PK}:odd`) && s.trades.length > 0, 'a trade with a pending state isn\'t taken from the orders\' query', s.trades.length);
+  const delSince = s.requests.filter(f => f.limit && f.kinds.includes(5)).map(f => f.since);
+  check(delSince.length > 0 && delSince.every(x => x === windowFrom), 'and it doesn\'t take the deletions further back than the window', delSince);
+  p.close();
+
+  // 5e. More open orders than a page, and each relay cuts them once after the first page: asked for again
+  //     after the trades, whole (what the first attempt brought doesn't end the second one at its first page)
+  const many = Array.from({ length: 320 }, (_, i) => order(NOW - 3 * DAY + i * 60));
+  p = await page({ snap: null, relayEvents: [...all, ...many], cutPendingPaged: true, ready: 'window.tasak && tasak.state.live > 1 && !tasak.state.loading' });
+  s = await read(p);
+  check(s.orders === 322, 'open orders cut after a page: asked for again, all of them', s.orders);
   p.close();
 
   // 5d. A snapshot older than its own window (left in web/ by a server that no longer runs): not used
