@@ -30,7 +30,8 @@ export function simulation(FIX) {
       // What the page asks for, for the checks
       (window.tasakRequests ||= []).push(...filters);
       // FIX.cutPending: a relay that gives up on the available orders (#s), as one whose scan times out
-      if (FIX.cutPending && filters.some(f => f['#s'])) {
+      // (a number: only that many times, a passing error)
+      if (FIX.cutPending && filters.some(f => f['#s']) && (FIX.cutPending === true || (window.tasakCuts = (window.tasakCuts || 0) + 1) <= FIX.cutPending)) {
         setTimeout(() => this.onmessage?.({ data: JSON.stringify(['CLOSED', id, 'get event error: Scan timeout']) }));
         return;
       }

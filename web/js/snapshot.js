@@ -20,11 +20,14 @@ export async function fetchSnapshot(url = SNAPSHOT_URL, ms = 8000) {
 
 // The snapshot of a platform's key (api/platforms/<hex>.json, PLATFORMS only): its trades of the last
 // `days` days, its open orders and the deletions of those trades, newest first. Larger than the site's
-// (a busy platform publishes about a thousand trades a day): more time to download it
+// (a busy platform publishes about a thousand trades a day): more time to download it. One older than
+// its own window isn't used: nothing of it is in the window any more, and nobody is writing it (a file
+// left in web/ by a server that no longer runs, published with a static site)
 export async function fetchPlatformSnapshot(key) {
   if (!/^[0-9a-f]{64}$/.test(key)) return null;
   const snap = await fetchSnapshot(`api/platforms/${key}.json`, 20000);
-  return snap && Number.isInteger(snap.days) && snap.days >= 1 && Number.isFinite(snap.generated) ? snap : null;
+  if (!snap || !Number.isInteger(snap.days) || snap.days < 1 || !Number.isFinite(snap.generated)) return null;
+  return snap.generated >= Date.now() / 1000 - snap.days * 86400 ? snap : null;
 }
 
 // Verifies the events of a snapshot without blocking the page: newest first, in batches of at most

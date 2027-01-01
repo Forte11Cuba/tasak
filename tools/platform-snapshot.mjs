@@ -108,7 +108,7 @@ const read = p => p.evaluate(`import('/shared/p2p.js').then(m => ({
   bookText: document.getElementById('book').innerText,
   status: document.getElementById('status').innerText, statusTitle: document.getElementById('statusBox').title,
   tasa: document.getElementById('sTasa').textContent,
-  rejected: tasak.state.snapshotRejected, missing: tasak.state.snapshotMissing, live: tasak.state.live,
+  snapshotAt: tasak.state.snapshotAt ?? null, rejected: tasak.state.snapshotRejected, missing: tasak.state.snapshotMissing, live: tasak.state.live,
   requests: (window.tasakRequests || []).filter(f => f.kinds?.some(k => k === 35353 || k === 5)),
   fetches: window.tasakFetches || [], saw: window.sawVerifying || null, rates: window.sawRates || [],
 }))`);
@@ -212,6 +212,23 @@ try {
   s = await read(p);
   check(!s.book.includes(`${PK}:${dOf(oldOrder)}`) && s.book.length > 0, 'an order withdrawn before the window isn\'t in the book', s.book);
   check(s.requests.filter(f => f.limit && f.kinds.includes(35353) && !f['#s']).every(f => f.since === windowFrom), 'and the trades are still asked for the window only', null);
+  p.close();
+
+  // 5c. A passing error on the open orders (each relay cuts them once): asked for again after the trades,
+  //     so the book has them; and something that isn't an order but carries that state isn't taken from
+  //     that query (a trade older than the window would get past it)
+  const oddTrade = sign(NOW - 9 * DAY, [['d', 'odd'], ['k', 'sell'], ...asset, ['s', 'pending'],
+    ['amt', '10'], ['fa', '4000'], ['executed_at', String(NOW - 9 * DAY - 30)], ['z', 'trade']]);
+  p = await page({ snap: null, relayEvents: [...all, oddTrade], cutPending: 2, ready: 'window.tasak && tasak.state.live > 1 && !tasak.state.loading' });
+  s = await read(p);
+  check(s.book.length === 2, 'a passing error on the open orders: asked for again, the book has them', s.book);
+  check(!s.trades.includes(`${PK}:odd`) && s.trades.length > 0, 'a trade with a pending state isn\'t taken from the orders\' query', s.trades.length);
+  p.close();
+
+  // 5d. A snapshot older than its own window (left in web/ by a server that no longer runs): not used
+  p = await page({ snap: { ...snapshot(), generated: NOW - DAYS * DAY - 60 }, relayEvents: all, ready: 'window.tasak && tasak.state.live > 0 && !tasak.state.loading' });
+  s = await read(p);
+  check(s.requests.filter(f => f.limit && f.kinds.includes(35353) && !f['#s']).every(f => f.since === windowFrom) && !/verificando/.test(s.status) && !s.snapshotAt, 'a snapshot older than its window isn\'t used: the relays, for the window', s.status);
   p.close();
 
   // 6. A platform of OTHER_PLATFORMS: no snapshot asked for, the same window

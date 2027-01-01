@@ -183,6 +183,8 @@ export function createPlatformPool({ urls, author, verify, has = () => false, re
   // until it gets to live: a catch-up cut halfway is asked again from there, not from the newer events
   // its first queries brought, or what lies between would be lost
   const catchUp = new Map();
+  // Relays that never gave their available orders whole: on reconnecting, the whole history again
+  const partial = new Set();
   // The history, one query after another: available orders first (a page or two: the relay keeps only
   // the newest version of each, so those still pending), so the order book doesn't wait for the trades;
   // then the trades and the deletions of its trades. The available orders, by their state alone (only an
@@ -209,10 +211,11 @@ export function createPlatformPool({ urls, author, verify, has = () => false, re
     const startedAt = Math.floor(Date.now() / 1000);
     // On reconnecting, only what is newer than what came, and every new version of the orders, not only
     // the pending ones: an order taken or canceled meanwhile must leave the book
-    const resume = completed.has(url) && newest > 0;
+    const resume = completed.has(url) && !partial.has(url) && newest > 0;
     if (resume && !catchUp.has(url)) catchUp.set(url, newest);
     const since = resume ? { since: catchUp.get(url) - 3600 } : {};
-    const steps = resume ? [{ kinds: [35353], '#z': ['order'] }, ...HISTORY.slice(1)] : HISTORY;
+    let steps = resume ? [{ kinds: [35353], '#z': ['order'] }, ...HISTORY.slice(1)] : HISTORY;
+    let ordersCut = 0;   // times the relay cut the available orders short in this connection
     const sub = () => `h${step}-${page}`;
     // The history of trades and deletions, not further back than historyFrom (without a snapshot); the
     // available orders (#s: pending) whole
@@ -238,6 +241,9 @@ export function createPlatformPool({ urls, author, verify, has = () => false, re
           oldest = Math.min(oldest, d[2]?.created_at ?? Infinity);
           if (steps[step]['#s']) oldestOrder = Math.min(oldestOrder, d[2]?.created_at ?? Infinity);
           if (d[2]?.id && !got.has(d[2].id)) { got.add(d[2].id); fresh++; withData.add(url); }
+          // The available orders are asked for by their state alone and whole: anything else with that
+          // tag (a trade, which would get past historyFrom) isn't taken from this query
+          if (steps[step]['#s'] && !d[2]?.tags?.some?.(t => t[0] === 'z' && t[1] === 'order')) return;
         }
         if (!accept(d[2])) return;
         if (d[2].kind === 35353) newest = Math.max(newest, d[2].created_at);
@@ -267,12 +273,15 @@ export function createPlatformPool({ urls, author, verify, has = () => false, re
         // A deletion query refused (some relays don't index #k): the rest goes on without it, also live
         if (d[1] === sub() && step === 2) { noDeletions = true; step++; goLive(); return; }
         // The available orders cut short by an error that isn't a refusal (a scan that times out): the
-        // ones that came stay and the trades go on. Starting again would end at the same error, and the
-        // page would never get to the trades
+        // ones that came stay and the trades go first, then the orders once more (the error may have been
+        // a passing one) and the deletions. Cut again, it goes on without them: starting the connection
+        // again would end at the same error, and the page would never get to the trades
         if (d[1] === sub() && steps[step]['#s'] && !REFUSAL.test(d[2] || '')) {
           console.warn(url, 'cut the available orders short:', d[2]);
           if (changed) { changed = false; onUpdate(); }
-          step++; page = 0; until = null;
+          if (++ordersCut === 1) { steps = [HISTORY[1], HISTORY[0], HISTORY[2]]; step = 0; }
+          else step++;
+          page = 0; until = null;
           setTimeout(() => ws.readyState === 1 && ask(), PAGE_PAUSE);
           return;
         }
@@ -291,6 +300,9 @@ export function createPlatformPool({ urls, author, verify, has = () => false, re
     function goLive() {
       completed.add(url);
       catchUp.delete(url);
+      // Without its available orders whole, a later connection asks for the whole history again
+      if (ordersCut > 1) partial.add(url);
+      else if (!resume) partial.delete(url);
       ws.send(JSON.stringify(['REQ', 'live', { kinds: [35353], authors: [author], since: startedAt - 60 },
         ...(noDeletions ? [] : [{ kinds: [5], authors: [author], '#k': ['35353'], since: startedAt - 60 }])]));
       isLive = true;
