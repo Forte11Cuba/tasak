@@ -1,6 +1,7 @@
 // What the checks in tools/ simulate in the page, before any of its scripts: the clock (FIX.now), relays
 // holding FIX.events (FIX.relaysDown: none answers; FIX.cutPending: they give up on the available orders;
-// FIX.cutPendingPaged: each one gives up once on a later page of them), Coinbase (FIX.btcusd), Yadio (FIX.yadio) and the
+// FIX.cutPendingPaged: each one gives up once, or that many times, on a later page of them; window.tasakDrop()
+// drops every open connection and window.tasakAdd(ev) gives the relays one more event), Coinbase (FIX.btcusd), Yadio (FIX.yadio) and the
 // server's snapshots (FIX.snapshot, and FIX.platformSnapshots: platform key -> its snapshot; without them,
 // the site has no server). Nothing leaves the machine; window.tasakFetches lists what the site asked its
 // own server for.
@@ -24,6 +25,7 @@ export function simulation(FIX) {
       this.url = url;
       this.readyState = 0;
       if (!FIX.relaysDown) setTimeout(() => { this.readyState = 1; this.onopen?.({}); });
+      (window.tasakSockets ||= []).push(this);
     }
     send(text) {
       const [type, id, ...filters] = JSON.parse(text);
@@ -36,11 +38,11 @@ export function simulation(FIX) {
         setTimeout(() => this.onmessage?.({ data: JSON.stringify(['CLOSED', id, 'get event error: Scan timeout']) }));
         return;
       }
-      // FIX.cutPendingPaged: each relay gives up once on the available orders after their first page (a
-      // passing error halfway)
+      // FIX.cutPendingPaged: each relay gives up on the available orders after their first page (a passing
+      // error halfway), once (true) or that many times
       const cuts = (window.tasakPagedCuts ||= {});
-      if (FIX.cutPendingPaged && !cuts[this.url] && filters.some(f => f['#s'] && f.until != null)) {
-        cuts[this.url] = true;
+      if (FIX.cutPendingPaged && (cuts[this.url] || 0) < Number(FIX.cutPendingPaged) && filters.some(f => f['#s'] && f.until != null)) {
+        cuts[this.url] = (cuts[this.url] || 0) + 1;
         setTimeout(() => this.onmessage?.({ data: JSON.stringify(['CLOSED', id, 'get event error: Scan timeout']) }));
         return;
       }
@@ -58,6 +60,15 @@ export function simulation(FIX) {
     close() { this.readyState = 3; }
   }
   window.WebSocket = FakeRelay;
+  // The connection drops, as a relay that goes away: the page connects again later
+  window.tasakDrop = () => {
+    for (const ws of window.tasakSockets || []) {
+      if (ws.readyState !== 1) continue;
+      ws.readyState = 3;
+      ws.onclose?.({});
+    }
+  };
+  window.tasakAdd = ev => FIX.events.push(ev);
 
   const realFetch = window.fetch;
   const json = d => new Response(JSON.stringify(d), { headers: { 'Content-Type': 'application/json' } });

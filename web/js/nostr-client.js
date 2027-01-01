@@ -185,6 +185,9 @@ export function createPlatformPool({ urls, author, verify, has = () => false, re
   const catchUp = new Map();
   // Relays that never gave their available orders whole: on reconnecting, the whole history again
   const partial = new Set();
+  // Relays connected before: one that asks for its whole history again (cut off while paging, or
+  // `partial`) also asks for what changed in the orders meanwhile
+  const connected = new Set();
   // The history, one query after another: available orders first (a page or two: the relay keeps only
   // the newest version of each, so those still pending), so the order book doesn't wait for the trades;
   // then the trades and the deletions of its trades. The available orders, by their state alone (only an
@@ -195,6 +198,9 @@ export function createPlatformPool({ urls, author, verify, has = () => false, re
     { kinds: [35353], '#z': ['trade'] },
     { kinds: [5], '#k': ['35353'] },
   ];
+  // Every new version of the orders, not only the pending ones: an order taken or canceled while a relay
+  // was down must leave the book
+  const CHANGES = { kinds: [35353], '#z': ['order'] };
   const accept = ev => {
     if (!ev || seen.has(ev.id) || has(ev.id) || ev.pubkey !== author || ![0, 5, 35353].includes(ev.kind)) return false;
     if (verify && !verify(ev)) { pool.rejected++; return false; }
@@ -209,17 +215,23 @@ export function createPlatformPool({ urls, author, verify, has = () => false, re
     let isLive = false, refused = false, changed = false, noDeletions = false, closedByRelay = false;
     const got = new Set();   // ids of the step being paged (whether a page brought anything new)
     const startedAt = Math.floor(Date.now() / 1000);
-    // On reconnecting, only what is newer than what came, and every new version of the orders, not only
-    // the pending ones: an order taken or canceled meanwhile must leave the book
+    // On reconnecting, only what is newer than what came, and every new version of the orders. One that
+    // asks for the whole history again (`again`) asks for the pending orders whole as ever, and then for
+    // the new versions of the orders since the same point: the pending ones alone don't take out of the
+    // book an order taken meanwhile
     const resume = completed.has(url) && !partial.has(url) && newest > 0;
-    if (resume && !catchUp.has(url)) catchUp.set(url, newest);
+    const again = !resume && newest > 0 && connected.has(url);
+    connected.add(url);
+    if ((resume || again) && !catchUp.has(url)) catchUp.set(url, newest);
     const since = resume ? { since: catchUp.get(url) - 3600 } : {};
-    let steps = resume ? [{ kinds: [35353], '#z': ['order'] }, ...HISTORY.slice(1)] : HISTORY;
+    let steps = resume ? [CHANGES, ...HISTORY.slice(1)]
+      : again ? [HISTORY[0], { ...CHANGES, since: catchUp.get(url) - 3600 }, ...HISTORY.slice(1)]
+      : HISTORY;
     let ordersCut = 0;   // times the relay cut the available orders short in this connection
     const sub = () => `h${step}-${page}`;
     // The history of trades and deletions, not further back than historyFrom (without a snapshot); the
-    // available orders (#s: pending) whole
-    const bounded = () => !resume && historyFrom > 0 && !steps[step]['#s'];
+    // available orders (#s: pending) whole, and the changes of the orders from their own point
+    const bounded = () => !resume && historyFrom > 0 && !steps[step]['#s'] && steps[step].since == null;
     // The deletions, also those of the available orders older than historyFrom: an order withdrawn before
     // it that a relay still holds would otherwise stay in the book
     const lowest = () => steps[step].kinds[0] === 5 ? Math.min(historyFrom, oldestOrder) : historyFrom;
@@ -276,7 +288,7 @@ export function createPlatformPool({ urls, author, verify, has = () => false, re
         // Too many queries: the same one again, later
         if (d[1] === sub() && /^rate-limited/i.test(d[2] || '')) { setTimeout(() => ws.readyState === 1 && ask(), 10 * PAGE_PAUSE); return; }
         // A deletion query refused (some relays don't index #k): the rest goes on without it, also live
-        if (d[1] === sub() && step === 2) { noDeletions = true; step++; goLive(); return; }
+        if (d[1] === sub() && steps[step].kinds[0] === 5) { noDeletions = true; step++; goLive(); return; }
         // The available orders cut short by an error that isn't a refusal (a scan that times out): the
         // ones that came stay and the trades go first, then the orders once more (the error may have been
         // a passing one) and the deletions. Cut again, it goes on without them: starting the connection
@@ -284,8 +296,12 @@ export function createPlatformPool({ urls, author, verify, has = () => false, re
         if (d[1] === sub() && steps[step]['#s'] && !REFUSAL.test(d[2] || '')) {
           console.warn(url, 'cut the available orders short:', d[2]);
           if (changed) { changed = false; onUpdate(); }
-          if (++ordersCut === 1) { steps = [HISTORY[1], HISTORY[0], HISTORY[2]]; step = 0; }
-          else step++;
+          // Once: moved to after the trades (the steps between them keep their place, as the changes of the
+          // orders); `step` is then the one that followed it
+          if (++ordersCut === 1) {
+            const trades = steps.findIndex(s => s['#z']?.[0] === 'trade');
+            steps = [...steps.slice(0, step), ...steps.slice(step + 1, trades + 1), steps[step], ...steps.slice(trades + 1)];
+          } else step++;
           page = 0; until = null;
           setTimeout(() => ws.readyState === 1 && ask(), PAGE_PAUSE);
           return;

@@ -236,6 +236,20 @@ try {
   check(s.orders === 322, 'open orders cut after a page: asked for again, all of them', s.orders);
   p.close();
 
+  // 5f. Each relay cuts the open orders twice (so it asks for its whole history again on reconnecting),
+  //     then drops; an order is taken meanwhile, more than a minute before it comes back: it leaves the book
+  p = await page({ snap: null, relayEvents: all, cutPendingPaged: 2, ready: 'window.tasak && tasak.state.live > 1 && !tasak.state.loading' });
+  s = await read(p);
+  const openKey = `${PK}:${dOf(open2)}`;
+  check(s.book.includes(openKey), 'before the relays drop, the order is in the book', s.book);
+  await p.evaluate(`tasakAdd(${JSON.stringify(order(NOW - 120, dOf(open2), 'success'))}); tasakDrop()`);
+  await p.waitFor('tasak.state.live > 1 && !tasak.state.loading', 60000);
+  await p.evaluate('tasak.scheduleRender(), tasak.rendering');
+  s = await read(p);
+  check(!s.book.includes(openKey) && s.book.length === 1, 'an order taken while the relays were down leaves the book on reconnecting', s.book);
+  check(pageErrors(p).filter(e => !/404/.test(e)).length === 0, 'no console errors but the 404', pageErrors(p));
+  p.close();
+
   // 5d. A snapshot older than its own window (left in web/ by a server that no longer runs): not used
   p = await page({ snap: { ...snapshot(), generated: NOW - DAYS * DAY - 60 }, relayEvents: all, ready: 'window.tasak && tasak.state.live > 0 && !tasak.state.loading' });
   s = await read(p);
