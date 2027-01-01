@@ -147,7 +147,7 @@ export function renderDepth(tasa, book) {
   const total = book.asks.length + book.bids.length;
   el.querySelector('.empty').style.display = curve.points.length ? 'none' : 'flex';
   el.querySelector('.empty').textContent = curve.points.length ? ''
-    : !total ? t(state.loading || !state.live ? 'Cargando…' : 'Sin órdenes abiertas con estos filtros')
+    : !total ? t(state.loading || (!state.live && !(P && state.snapshotAt)) ? 'Cargando…' : 'Sin órdenes abiertas con estos filtros')
     : t('Ninguna orden abierta con precio en la gráfica') + ` (${notes(curve).join(' · ')})`;
 
   // Every grid point in both series (whitespace where a side has nothing): the horizontal axis is

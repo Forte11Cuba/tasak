@@ -387,12 +387,13 @@ fn main() -> ExitCode {
             Command::Serve => {
                 let addr = addr.expect("checked above");
                 let mut tasks = Vec::new();
-                // The snapshot of a platform key taken out of .env stops being served
-                let keys_hex: Vec<String> = platforms.iter().map(|p| p.to_hex()).collect();
+                // The snapshot of a platform key taken out of .env stops being served; with ARCHIVE=false,
+                // all of them: nobody writes them any more, and the page would take an old one as recent
+                let keys_hex: Vec<String> = if archive { platforms.iter().map(|p| p.to_hex()).collect() } else { Vec::new() };
                 let dir = root.join("web/api").join(publish::PLATFORMS_DIR);
                 match snapshot::remove_stale(&dir, &keys_hex) {
                     Ok(0) => {}
-                    Ok(n) => info!("removed {n} snapshot(s) of platform keys no longer in .env"),
+                    Ok(n) => info!("removed {n} snapshot(s) of platform keys no longer archived"),
                     Err(e) => warn!("cannot clean {}: {e}", dir.display()),
                 }
                 if archive {

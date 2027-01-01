@@ -86,11 +86,11 @@ document.addEventListener('DOMContentLoaded', () => new MutationObserver(() => {
   if (v !== '—' && window.sawRates.at(-1) !== v) window.sawRates.push(v);
 }).observe(document.getElementById('sTasa'), { childList: true, characterData: true, subtree: true }));`;
 
-async function page({ snap = null, relayEvents = [], relaysDown = false, archived = true, lang = 'es', ready } = {}) {
+async function page({ snap = null, relayEvents = [], relaysDown = false, cutPending = false, archived = true, lang = 'es', ready } = {}) {
   const p = await chrome.newPage();
   await p.cmd('Emulation.setTimezoneOverride', { timezoneId: 'America/Havana' });
   await p.cmd('Emulation.setDeviceMetricsOverride', { width: 1500, height: 900, deviceScaleFactor: 1, mobile: false });
-  const FIX = { events: relayEvents, relaysDown, now: NOW, btcusd: {}, yadio: {}, platformSnapshots: snap ? { [PK]: snap } : {} };
+  const FIX = { events: relayEvents, relaysDown, cutPending, now: NOW, btcusd: {}, yadio: {}, platformSnapshots: snap ? { [PK]: snap } : {} };
   await p.cmd('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.TASAK_TEST_CONFIG = ${JSON.stringify(config(archived))};(${simulation})(${JSON.stringify(FIX)});${WATCH}`,
   });
@@ -194,6 +194,24 @@ try {
   check(JSON.stringify(s.trades) === JSON.stringify(shownTrades(all.filter(e => e !== old))), 'the window\'s trades, not the older one', s.trades.length);
   check(/últimos 7 días y órdenes abiertas que guardan los relays/.test(s.statusTitle) && !/verificando/.test(s.status), 'its status says what it read from the relays', s.statusTitle);
   check(pageErrors(p).filter(e => !/404/.test(e)).length === 0, 'no console errors but the 404', pageErrors(p));
+  p.close();
+
+  // 5a. No snapshot and a relay that gives up on the available orders («Scan timeout»): the trades come
+  //     anyway (starting again would end at the same error, and the page would never get to them), and
+  //     the orders are asked for by their state alone (two tags at once is what a relay gives up on)
+  p = await page({ snap: null, relayEvents: all, cutPending: true, ready: 'window.tasak && tasak.state.live > 0 && !tasak.state.loading' });
+  s = await read(p);
+  check(JSON.stringify(s.trades) === JSON.stringify(shownTrades(all.filter(e => e !== old))) && s.tasa !== '—', 'a relay that cuts the open orders short: the trades and the rate come anyway', [s.trades.length, s.tasa]);
+  check(s.requests.filter(f => f['#s']).every(f => !f['#z']), 'the open orders are asked for by their state alone', s.requests.filter(f => f['#s']));
+  p.close();
+
+  // 5b. No snapshot, and an open order older than the window that was withdrawn before it too, which the
+  //     relay still holds: its deletion is asked for as well, so it isn't in the book
+  const oldOrder = order(NOW - 8 * DAY), withdrawn = deletion(NOW - 8 * DAY + 60, dOf(oldOrder));
+  p = await page({ snap: null, relayEvents: [...all, oldOrder, withdrawn], ready: 'window.tasak && tasak.state.live > 0 && !tasak.state.loading' });
+  s = await read(p);
+  check(!s.book.includes(`${PK}:${dOf(oldOrder)}`) && s.book.length > 0, 'an order withdrawn before the window isn\'t in the book', s.book);
+  check(s.requests.filter(f => f.limit && f.kinds.includes(35353) && !f['#s']).every(f => f.since === windowFrom), 'and the trades are still asked for the window only', null);
   p.close();
 
   // 6. A platform of OTHER_PLATFORMS: no snapshot asked for, the same window

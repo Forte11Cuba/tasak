@@ -1,5 +1,5 @@
 // What the checks in tools/ simulate in the page, before any of its scripts: the clock (FIX.now), relays
-// holding FIX.events (FIX.relaysDown: none answers), Coinbase (FIX.btcusd), Yadio (FIX.yadio) and the
+// holding FIX.events (FIX.relaysDown: none answers; FIX.cutPending: they give up on the available orders), Coinbase (FIX.btcusd), Yadio (FIX.yadio) and the
 // server's snapshots (FIX.snapshot, and FIX.platformSnapshots: platform key -> its snapshot; without them,
 // the site has no server). Nothing leaves the machine; window.tasakFetches lists what the site asked its
 // own server for.
@@ -29,6 +29,11 @@ export function simulation(FIX) {
       if (type !== 'REQ') return;
       // What the page asks for, for the checks
       (window.tasakRequests ||= []).push(...filters);
+      // FIX.cutPending: a relay that gives up on the available orders (#s), as one whose scan times out
+      if (FIX.cutPending && filters.some(f => f['#s'])) {
+        setTimeout(() => this.onmessage?.({ data: JSON.stringify(['CLOSED', id, 'get event error: Scan timeout']) }));
+        return;
+      }
       const out = new Map();
       for (const f of filters) {
         let l = FIX.events.filter(e => matches(e, f)).sort((a, b) => b.created_at - a.created_at);
