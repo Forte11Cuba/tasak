@@ -63,7 +63,7 @@ export const fiatPerBtc = o => o.fa[0] / (o.amt / 1e8);
 // Moment whose BTC/USD converts an order to USD: when it was taken, which is when Mostro fixes its sats
 // (its in-progress version); if that wasn't seen, when it was completed
 export const pricedAt = o => o.takenAt ?? o.ts;
-const isTrade = o => o.fa.length === 1 && o.fa[0] > 0 && o.amt > 0;
+export const isTrade = o => o.fa.length === 1 && o.fa[0] > 0 && o.amt > 0;
 
 // Completed orders as trades, oldest first (ties by event id). `toPrice(fiatPerBtc, order)` converts
 // to the chosen unit (in USD, with the BTC/USD of that order); trades it cannot convert (null) are

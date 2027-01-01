@@ -55,6 +55,7 @@ jobs:
           node tools/reference.mjs
           node tools/snapshot.mjs
           node tools/platform-snapshot.mjs
+          node tools/guest-snapshot.mjs
 
   docker:
     runs-on: ubuntu-24.04

@@ -26,6 +26,8 @@ pub const FIRST_WAIT: Duration = Duration::from_secs(3 * 60);
 pub const EXPIRES: i64 = 10 * 60;
 /// The platforms' snapshots, inside web/api/
 pub const PLATFORMS_DIR: &str = "platforms";
+/// The guest nodes' snapshots, inside web/api/
+pub const NODES_DIR: &str = "nodes";
 
 /// What the site's configuration says about the rate
 #[derive(Debug, Clone)]
@@ -340,10 +342,16 @@ pub struct Output {
     pub platforms: Vec<String>,
     /// PLATFORM_SNAPSHOT_DAYS
     pub platform_days: u32,
+    /// The guest nodes (OTHER_MOSTRO_PUBKEYS, hex): one `nodes/<key>.json` each
+    pub guests: Vec<String>,
+    /// GUEST_SNAPSHOT_DAYS
+    pub guest_days: u32,
+    /// The payment methods of each currency, to read the guests' orders
+    pub lists: tasak::logic::payment_methods::PmLists,
 }
 
 /// Every 5 minutes: computes the rate, publishes the event (with `keys`) and writes `tasa.json`,
-/// `snapshot.json` and each platform's snapshot into `out.dir`. The first time, once `ready` (`orders`
+/// `snapshot.json` and each platform's and guest node's snapshot into `out.dir`. The first time, once `ready` (`orders`
 /// has what the relays had when tasak started) or after `first_wait`. Runs until the task is dropped
 pub async fn run(
     pool: SqlitePool,
@@ -396,7 +404,7 @@ pub async fn run(
             },
             Err(e) => tracing::warn!("publish: {e}"),
         }
-        match crate::snapshot::build(&pool, last_event.clone(), t).await {
+        match crate::snapshot::build(&pool, &rules.nodes, last_event.clone(), t).await {
             Ok(snapshot) => write(
                 &out.dir.join("snapshot.json"),
                 &serde_json::to_string(&snapshot).expect("serializable"),
@@ -410,6 +418,15 @@ pub async fn run(
                     &snapshot.to_json(),
                 ),
                 Err(e) => tracing::warn!("publish: snapshot of the platform {key}: {e}"),
+            }
+        }
+        for key in &out.guests {
+            match crate::snapshot::build_guest(&pool, key, out.guest_days, t, &out.lists).await {
+                Ok(snapshot) => write(
+                    &out.dir.join(NODES_DIR).join(format!("{key}.json")),
+                    &snapshot.to_json(),
+                ),
+                Err(e) => tracing::warn!("publish: snapshot of the guest node {key}: {e}"),
             }
         }
         tokio::time::sleep(EVERY).await;
@@ -466,6 +483,9 @@ mod tests {
             dir,
             platforms: vec![],
             platform_days: 7,
+            guests: vec![],
+            guest_days: 30,
+            lists: Default::default(),
         }
     }
 

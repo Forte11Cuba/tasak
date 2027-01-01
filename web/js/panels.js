@@ -29,7 +29,7 @@ export function setStatus(error) {
     if (!state.snapshotAt) full.push(t('Operaciones de los últimos {d} días y órdenes abiertas que guardan los relays, leídas en este navegador', { d: CONFIG.platformSnapshotDays }));
     if (p2p.ignored.size) full.push(t('{n} eventos ignorados por no seguir el formato del NIP', { n: p2p.ignored.size }));
   }
-  // A platform's snapshot is verified a batch at a time: until it ends, only what is verified is shown
+  // A platform's or guest node's snapshot is verified a batch at a time: until it ends, only what is verified is shown
   if (state.sigs === 'ok' && state.verifying) {
     short.push(t('verificando…'));
     full.push(t('Verificando en este navegador las firmas de los datos del servidor: {done} de {total}; solo se muestra lo ya verificado',
@@ -43,7 +43,9 @@ export function setStatus(error) {
     if (age > 600) short.push(`<span class="warn">· ${esc(ago)}</span>`);
     full.push(P
       ? t('Datos del servidor de hace {t}: operaciones de los últimos {d} días y órdenes abiertas; lo nuevo llega de los relays', { t: ago, d: state.snapshotDays })
-      : t('Datos del servidor de hace {t}: órdenes completadas, precios y {rate} firmada; lo nuevo llega de los relays', { t: ago, rate: CONFIG.rateName }));
+      : CONFIG.guestNode
+        ? t('Datos del servidor de hace {t}: órdenes completadas de los últimos {d} días e información del nodo; las órdenes abiertas y lo nuevo llegan de los relays', { t: ago, d: state.snapshotDays })
+        : t('Datos del servidor de hace {t}: órdenes completadas, precios y {rate} firmada; lo nuevo llega de los relays', { t: ago, rate: CONFIG.rateName }));
   }
   if (state.snapshotMissing) {
     short.push(`<span class="warn">${t('⚠ faltan {n}', { n: state.snapshotMissing })}</span>`);
@@ -503,7 +505,7 @@ export function nodeUrl(k) {
 // site's nodes (.env), its guests and the node of the URL, in that order, then a field for any npub.
 // With the site's nodes, those rows are the node filter (at least one stays selected); every other row
 // opens that node's page
-function renderNodeMenu() {
+export function renderNodeMenu() {
   renderPlatformSelector();
   if (P) return renderPlatformMenu();
   const sel = CONFIG.mostros.filter(k => state.nodeSel.has(k));

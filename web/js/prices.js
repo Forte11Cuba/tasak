@@ -53,28 +53,30 @@ export async function ensurePrices() {
 
 // Coinbase hourly candles (at most 300 per request) to convert each trade to USD.
 // If a request fails, that stretch is not marked as loaded: it is retried on the next render,
-// at most once a minute so as not to insist against a blocked service
+// at most once a minute so as not to insist against a blocked service. Always whole requests of 300 h:
+// a history that goes back a little at a time (the relays paging, a snapshot being verified) asks again
+// only once it passes what is loaded, not on each render
 export async function loadBtcHistory(fromTs) {
   if (fromTs >= state.btcLoadedFrom || Date.now() < state.btcRetryAt) return;
   const until = Math.min(state.btcLoadedFrom, Math.floor(Date.now() / 1000));
-  const step = 300 * 3600;
+  // 299 h: a range that starts and ends on the hour holds 300 candles, Coinbase's most (as the server)
+  const step = 299 * 3600;
   // From newest to oldest: what is loaded always stays contiguous up to `until`
   for (let end = until; end > fromTs - 3600; end -= step) {
-    const start = Math.max(end - step, fromTs - 3600);
+    const start = end - step;
     const url = 'https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=3600' +
       `&start=${new Date(start * 1000).toISOString()}&end=${new Date(end * 1000).toISOString()}`;
     try {
       const res = await fetch(url);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       for (const [time, , , , close] of await res.json()) state.btcusd.set(time, close);
-      state.btcLoadedFrom = Math.max(start + 3600, fromTs);
+      state.btcLoadedFrom = start + 3600;
     } catch (e) {
       console.warn('Coinbase', e);
       state.btcRetryAt = Date.now() + 60 * 1000;
       return;
     }
   }
-  state.btcLoadedFrom = fromTs;
 }
 
 export const btcSpot = () => currentPrices()?.btcUsd ?? null;

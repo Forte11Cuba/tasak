@@ -63,6 +63,10 @@ type MetaKey = (u16, String, String);
 pub struct Store {
     pool: SqlitePool,
     nodes: HashSet<PublicKey>,
+    /// Guest nodes (OTHER_MOSTRO_PUBKEYS): their orders and metadata, for their snapshot; not their
+    /// mostro-rates (republished every 5 min and of no use without pricing their orders: the page takes
+    /// the current one from the relays), and never part of the Tasa K
+    guests: HashSet<PublicKey>,
     /// Other P2P platforms (PLATFORMS): only their orders and trades, never part of the Tasa K
     platforms: HashSet<PublicKey>,
     /// One write at a time, so «already stored?» and the insert don't race between the live
@@ -74,6 +78,7 @@ impl Store {
     pub async fn new(
         pool: SqlitePool,
         nodes: impl IntoIterator<Item = PublicKey>,
+        guests: impl IntoIterator<Item = PublicKey>,
         platforms: impl IntoIterator<Item = PublicKey>,
     ) -> Result<Self, sqlx::Error> {
         // The last metadata stored for each node and kind (rowid = insertion order)
@@ -91,6 +96,7 @@ impl Store {
         Ok(Self {
             pool,
             nodes: nodes.into_iter().collect(),
+            guests: guests.into_iter().collect(),
             platforms: platforms.into_iter().collect(),
             last_meta: Mutex::new(last_meta),
         })
@@ -100,8 +106,8 @@ impl Store {
         &self.pool
     }
 
-    /// Whether the event is something the archive keeps: from a configured node or platform and of a
-    /// kind archived for it
+    /// Whether the event is something the archive keeps: from a configured node, guest node or platform
+    /// and of a kind archived for it
     pub fn accepts(&self, ev: &Event) -> bool {
         if self.nodes.contains(&ev.pubkey) {
             match ev.kind.as_u16() {
@@ -109,6 +115,9 @@ impl Store {
                 RATES => ev.tags.identifier().as_deref() == Some(RATES_D),
                 k => META.contains(&k),
             }
+        } else if self.guests.contains(&ev.pubkey) {
+            let k = ev.kind.as_u16();
+            k == ORDERS || META.contains(&k)
         } else if self.platforms.contains(&ev.pubkey) {
             match ev.kind.as_u16() {
                 ORDERS | ASSETS => true,
@@ -292,6 +301,11 @@ pub mod tests {
 
     /// The same, with platforms
     pub async fn platforms_store(nodes: &[PublicKey], platforms: &[PublicKey]) -> Store {
+        sources_store(nodes, &[], platforms).await
+    }
+
+    /// The same, with guest nodes and platforms
+    pub async fn sources_store(nodes: &[PublicKey], guests: &[PublicKey], platforms: &[PublicKey]) -> Store {
         let options = SqliteConnectOptions::new().in_memory(true).foreign_keys(true);
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -302,9 +316,14 @@ pub mod tests {
             .await
             .unwrap();
         MIGRATOR.run(&pool).await.unwrap();
-        Store::new(pool, nodes.iter().copied(), platforms.iter().copied())
-            .await
-            .unwrap()
+        Store::new(
+            pool,
+            nodes.iter().copied(),
+            guests.iter().copied(),
+            platforms.iter().copied(),
+        )
+        .await
+        .unwrap()
     }
 
     pub fn order(keys: &Keys, d: &str, status: &str, at: u64) -> Event {
@@ -492,6 +511,35 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn keeps_the_orders_and_metadata_of_a_guest_node_but_not_its_prices() {
+        let guest = Keys::generate();
+        let store = sources_store(&[], &[guest.public_key()], &[]).await;
+        let offer = |ev: Event| {
+            let store = &store;
+            async move { store.store("wss://a", &ev, 1).await.unwrap() }
+        };
+        for ev in [
+            order(&guest, "o1", "success", 1000),
+            relays_info(&guest, &["wss://a"], 1000),
+            EventBuilder::new(Kind::Metadata, r#"{"name":"Invitado"}"#)
+                .finalize(&guest)
+                .unwrap(),
+        ] {
+            assert_eq!(offer(ev).await, Stored::New);
+        }
+        // Its mostro-rates (every 5 min, of no use for it), other platforms' kinds and anything else: no
+        for ev in [
+            rates(&guest, RATES_D, 1000),
+            asset(&guest, "t1", "trade", 1000),
+            deletion(&guest, "35353", 1100),
+            EventBuilder::new(Kind::TextNote, "hola").finalize(&guest).unwrap(),
+        ] {
+            assert_eq!(offer(ev).await, Stored::Rejected);
+        }
+        assert_eq!(count(&store, "SELECT count(*) FROM events").await, 3);
+    }
+
+    #[tokio::test]
     async fn stores_node_metadata_only_when_it_changes() {
         let node = Keys::generate();
         let store = memory_store(&[node.public_key()]).await;
@@ -503,7 +551,9 @@ pub mod tests {
         let changed = relays_info(&node, &["wss://a"], 1120);
         assert_eq!(store.store("wss://a", &changed, 3).await.unwrap(), Stored::New);
         // After a restart the last fingerprint comes from the database
-        let reopened = Store::new(store.pool().clone(), [node.public_key()], []).await.unwrap();
+        let reopened = Store::new(store.pool().clone(), [node.public_key()], [], [])
+            .await
+            .unwrap();
         let same = relays_info(&node, &["wss://a"], 1180);
         assert_eq!(reopened.store("wss://a", &same, 4).await.unwrap(), Stored::Unchanged);
         assert_eq!(count(&reopened, "SELECT count(*) FROM events").await, 2);

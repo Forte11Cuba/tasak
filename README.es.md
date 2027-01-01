@@ -275,11 +275,12 @@ OTHER_MOSTRO_PUBKEYS="
 | `THEME` | Tema por defecto, `light` o `dark` (vacío = el del sistema). Cada visitante puede cambiarlo con ☀ / ☾ |
 | `LANGUAGE` | Idioma por defecto, `es` o `en` (vacío = el del navegador). Cada visitante puede cambiarlo con ES · EN |
 | `MOSTRO_PUBKEYS` | Nodos a visualizar, en hex o npub, separados por coma (obligatorio): los del sitio, archivados y parte de su Tasa K |
-| `OTHER_MOSTRO_PUBKEYS` | Otros nodos que los visitantes pueden elegir en el selector de nodos, en este orden, en hex o npub (opcional): se leen en vivo de los relays, sin archivarlos ni contarlos en la Tasa K del sitio. El ejemplo trae los demás nodos de confianza de la app de Mostro |
+| `OTHER_MOSTRO_PUBKEYS` | Otros nodos que los visitantes pueden elegir en el selector de nodos, en este orden, en hex o npub (opcional): no cuentan en la Tasa K del sitio. El servidor archiva sus órdenes y su información (no sus precios) y escribe un snapshot de cada uno (ver `GUEST_SNAPSHOT_DAYS`); sin él se leen en vivo de los relays. Una clave de esta lista no puede estar en `PLATFORMS` ni en `OTHER_PLATFORMS`; una que también está en `MOSTRO_PUBKEYS` es un nodo del sitio. El ejemplo trae los demás nodos de confianza de la app de Mostro |
 | `PLATFORMS` | Otras plataformas P2P cuyas órdenes y operaciones archiva el servidor (opcional): una por línea, un nombre que eliges y sus claves, `nombre: npub1…, npub1…`. Archiva sus eventos kind 38383 (bitcoin, NIP-69) y 35353 (otros activos, propuesto en [nostr-protocol/nips#2541](https://github.com/nostr-protocol/nips/pull/2541)) y las peticiones de borrado de esas operaciones. No cuentan en la Tasa K: el selector de nodos ofrece cada una con su propia tasa (ver [Otras plataformas](#otras-plataformas)) |
-| `OTHER_PLATFORMS` | Otras plataformas P2P que se leen en vivo de los relays, como `OTHER_MOSTRO_PUBKEYS` (opcional): mismo formato que `PLATFORMS`, sin archivarlas, y su página no pide a los relays más de `PLATFORM_SNAPSHOT_DAYS` días. Cada nombre y cada clave, una sola vez entre las dos listas. El selector de nodos las ofrece como las de `PLATFORMS` |
+| `OTHER_PLATFORMS` | Otras plataformas P2P que se leen en vivo de los relays (opcional): mismo formato que `PLATFORMS`, sin archivarlas, y su página no pide a los relays más de `PLATFORM_SNAPSHOT_DAYS` días. Cada nombre y cada clave, una sola vez entre las dos listas. El selector de nodos las ofrece como las de `PLATFORMS` |
 | `PLATFORM_HIDDEN_PAYMENT_METHODS` | Métodos de pago que nunca se eligen por defecto en la página de cada plataforma, cuya tasa es de un método a la vez (opcional): una por línea, el nombre de la plataforma como en `PLATFORMS` u `OTHER_PLATFORMS` y sus métodos tal como los publica, `nombre: método, método`. Los visitantes pueden elegirlos igualmente; `Pruebas` nunca es el de por defecto. Los métodos que no publica se ignoran; un nombre que no es una plataforma es un error |
 | `PLATFORM_SNAPSHOT_DAYS` | Días de operaciones del snapshot que el servidor escribe para cada clave de `PLATFORMS` (`/api/platforms/<pubkey>.json`, ver [Tasa publicada](#tasa-publicada)), un número entero desde 1 (por defecto 7; otro valor es un error al arrancar). Sin snapshot (`OTHER_PLATFORMS`, sitio estático, `ARCHIVE=false`) la página de una plataforma no pide a los relays más de esos días. Limita lo que se sirve, no lo que se archiva: subirlo tiene efecto enseguida |
+| `GUEST_SNAPSHOT_DAYS` | Días de órdenes completadas del snapshot que el servidor escribe para cada nodo de `OTHER_MOSTRO_PUBKEYS` (`/api/nodes/<pubkey>.json`, ver [Tasa publicada](#tasa-publicada)), un número entero desde 1 (por defecto 30, más de lo que guardan los relays; otro valor es un error al arrancar). Solo lo lee el servidor. Limita lo que se sirve, no lo que se archiva |
 | `RELAYS` | Relays a los que conectarse, separados por coma (obligatorio; `wss://`) |
 | `FIAT` | Moneda que se muestra al abrir (vacío = la más usada en el nodo) |
 | `TIMEZONE` | Ya no se usa: fechas y velas van en la zona horaria de cada visitante (ver [Tasa K](#tasa-k)). Si un `.env` antiguo aún la tiene, `tasak` avisa al arrancar; quítala |
@@ -310,8 +311,11 @@ index.html?mostro=npub1…,npub1…&relays=wss://relay.mostro.network,wss://nos.
 ```
 
 Si la URL cambia el nodo y no lleva `fiat`, la moneda del `.env` no se aplica: la página elige la más usada en ese nodo.
-Tampoco el snapshot del servidor ni su Tasa K firmada, que son de los nodos del `.env`: ese nodo se lee solo de
-los relays, con todo el historial que guarden. Ni `HIDDEN_PAYMENT_METHODS`, las reglas del sitio para su propio
+Tampoco el snapshot del servidor ni su Tasa K firmada, que son de los nodos del `.env`: un nodo de
+`OTHER_MOSTRO_PUBKEYS` se carga primero de su propio snapshot (`/api/nodes/<pubkey>.json`, sus órdenes
+completadas de los últimos `GUEST_SNAPSHOT_DAYS` días, verificadas de las más nuevas a las más antiguas
+mientras el estado dice «verificando…»), y los relays añaden sus órdenes abiertas y lo nuevo; cualquier otro
+nodo se lee solo de los relays, con todo el historial que guarden. Ni `HIDDEN_PAYMENT_METHODS`, las reglas del sitio para su propio
 mercado: su Tasa K cuenta todos los métodos de pago salvo las órdenes de prueba, calculada en el navegador.
 
 ## Tasa K
@@ -522,6 +526,12 @@ un relay que rechaza el kind 35353 sigue enviando los eventos de los nodos, y un
 tarde recibe todo el historial que aún tengan los relays. El archivo lo guarda todo; `PLATFORM_SNAPSHOT_DAYS`
 solo limita lo que sirve el snapshot de cada plataforma (ver [Tasa publicada](#tasa-publicada)).
 
+También guarda todas las versiones de las órdenes de los nodos de `OTHER_MOSTRO_PUBKEYS` y su información
+(kinds 38383, 0, 10002 y 38385), con su propia suscripción y puesta al día, para que un invitado sin eventos
+en un relay no haga repaginar el historial de los nodos del sitio. No sus `mostro-rates`: se republican cada
+pocos minutos y el servidor no pone precio a las órdenes de un invitado. Nunca entran en `orders`, en la Tasa
+K ni en `/api/snapshot.json`; `GUEST_SNAPSHOT_DAYS` solo limita lo que sirve el snapshot de cada invitado.
+
 Para que arranque solo como servicio, ver `server/tasak.service`. Los archivos diarios del antiguo
 archivador en JavaScript (líneas `{"relay", "recibido", "evento"}`) se pueden importar; importarlos dos
 veces no cambia nada:
@@ -577,6 +587,13 @@ salga como sin firma:
   verifica como los de los relays. El de una clave que ya no está en el `.env` se borra al arrancar
   `tasak`. 7 días de una plataforma con mucha actividad (unas mil operaciones al día) son ~4,4 MB, 1 MB
   comprimidos.
+- **`/api/nodes/<pubkey>.json`**, uno por nodo de `OTHER_MOSTRO_PUBKEYS` (en hexadecimal): `{version,
+  generated, days, events}`, del más nuevo al más antiguo: todas las versiones de cada orden completada en
+  los últimos `GUEST_SNAPSHOT_DAYS` días (aquellas cuya versión vigente es una operación completada,
+  elegidas con las mismas reglas que la página) y el último perfil, relays e información del nodo. Sin
+  `mostro-rates`, BTC/USD de cada orden ni tasa firmada: la tasa de un invitado se calcula en la página,
+  que pasa sus órdenes a USD con Coinbase. El de un nodo que ya no está en el `.env` se borra al arrancar
+  `tasak`.
 
 Si hay clave, su clave pública va en `config.js` (`ratePubkey`), para que el sitio compruebe quién firmó
 la tasa, y la FAQ («¿Quién firma la Tasa K y cómo lo compruebo?») la muestra como npub, para que cualquiera
@@ -623,8 +640,8 @@ se la devolvería a sí mismo a través de las primas.
 | `server/` | el servidor de tasaK en Rust (`tasak`): lee el `.env`, genera `web/config.js`, sirve `web/` y archiva los eventos del nodo; su servicio de systemd es `server/tasak.service`. `src/logic/` es la lógica de `shared/` en Rust, comprobada con los mismos vectores (`server/tests/shared_vectors.rs`); `server/tests/config-cases.json` es el `web/config.js` que debe salir de cada `.env` (`cargo test`) |
 | `Dockerfile`, `docker-compose.yml`, `Caddyfile` | la imagen de Docker (`tasak` con `web/` y `shared/`) y un despliegue de ejemplo, con Caddy para HTTPS (ver [Docker](#docker)) |
 | `.github/workflows/release.yml` | publica una versión al empujar una etiqueta `vX.Y.Z` (debe coincidir con `server/Cargo.toml`): los binarios estáticos y la imagen de Docker (amd64 y arm64, en GHCR), tras comprobar que funcionan; lanzada a mano, o en un pull request que la cambie, solo compila y comprueba |
-| `.github/workflows/ci.yml` | las comprobaciones de cada pull request y de cada push a `main`: `cargo fmt`, `clippy` y `cargo test` del servidor, `node --test` de `shared/` y `web/test/`, `tools/reference.mjs`, `tools/snapshot.mjs` y `tools/platform-snapshot.mjs` en Chrome headless (tras `tasak build`) y la imagen de Docker (se construye, arranca y sirve el sitio) |
-| `tools/` | comprobaciones de desarrollo en Chrome headless (Node, sin dependencias); `node tools/reference.mjs` comprueba que `web/` calcula con datos fijos los valores de `shared/test/expected.json`, sin el servidor; `node tools/snapshot.mjs`, con el snapshot de un servidor y una tasa firmada; `node tools/platform-snapshot.mjs`, la página de una plataforma con y sin su snapshot |
+| `.github/workflows/ci.yml` | las comprobaciones de cada pull request y de cada push a `main`: `cargo fmt`, `clippy` y `cargo test` del servidor, `node --test` de `shared/` y `web/test/`, `tools/reference.mjs`, `tools/snapshot.mjs`, `tools/platform-snapshot.mjs` y `tools/guest-snapshot.mjs` en Chrome headless (tras `tasak build`) y la imagen de Docker (se construye, arranca y sirve el sitio) |
+| `tools/` | comprobaciones de desarrollo en Chrome headless (Node, sin dependencias); `node tools/reference.mjs` comprueba que `web/` calcula con datos fijos los valores de `shared/test/expected.json`, sin el servidor; `node tools/snapshot.mjs`, con el snapshot de un servidor y una tasa firmada; `node tools/platform-snapshot.mjs`, la página de una plataforma con y sin su snapshot; `node tools/guest-snapshot.mjs`, la página de un nodo invitado con y sin su snapshot |
 
 ## Idiomas
 

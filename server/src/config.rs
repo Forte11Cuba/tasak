@@ -114,7 +114,8 @@ pub struct Config {
     /// Default language (es | en); empty = the browser's
     pub language: String,
     pub mostros: Vec<String>,
-    /// Guest nodes: offered in the site's node selector, not archived nor part of the Tasa K
+    /// Guest nodes: offered in the site's node selector and archived for their snapshot (main.rs), not
+    /// part of the Tasa K
     pub other_mostros: Vec<String>,
     /// Other P2P platforms, whose orders and trades (kinds 38383 and 35353) are archived; not part of
     /// the Tasa K

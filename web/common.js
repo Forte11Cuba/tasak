@@ -51,6 +51,8 @@ const CONFIG = (() => {
   // Days of a platform's trades: those of its snapshot (PLATFORM_SNAPSHOT_DAYS) or, without one, how far
   // back its page asks the relays
   const days = Number(base.platformSnapshotDays);
+  const mostros = urlNodes ? hexList(list('mostro')) : siteMostros;
+  const otherMostros = hexList(base.otherMostros || []).filter(k => !siteMostros.includes(k));
   return {
     platforms,
     platform,
@@ -65,9 +67,12 @@ const CONFIG = (() => {
     socialLinks: urlNodes ? [] : (base.socialLinks || []).filter(u => /^https:\/\//i.test(u)),
     // The nodes shown; those of the .env (archived, the site's Tasa K) and its guests, offered in the
     // node selector in this order
-    mostros: urlNodes ? hexList(list('mostro')) : siteMostros,
+    mostros,
     siteMostros,
-    otherMostros: hexList(base.otherMostros || []).filter(k => !siteMostros.includes(k)),
+    otherMostros,
+    // The page of one guest node of the .env (OTHER_MOSTRO_PUBKEYS): the server archives it and serves its
+    // snapshot (api/nodes/<hex>.json); any other node in the URL has only the relays
+    guestNode: urlNodes && mostros.length === 1 && otherMostros.includes(mostros[0]) ? mostros[0] : null,
     relays: [...new Set(relays.filter(validRelay))],
     siteName: base.siteName || 'tasaK',
     rateName: base.rateName || 'Tasa K',

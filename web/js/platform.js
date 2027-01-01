@@ -8,7 +8,7 @@
 import { parseP2P, parseDeletion, newerDoc, isDeleted, p2pTrades, p2pBook, p2pAssets, p2pMostUsedFiat, p2pPmStats, defaultP2PMethod } from '../shared/p2p.js';
 import { hiddenSet, isHidden, TESTS } from '../shared/payment-methods.js';
 import { createPlatformPool } from './nostr-client.js';
-import { fetchPlatformSnapshot, verifyInBatches } from './snapshot.js';
+import { fetchKeySnapshot, verifyInBatches } from './snapshot.js';
 import { state } from './state.js';
 
 export const P = CONFIG.platform;
@@ -71,7 +71,7 @@ export function startPlatform({ verify, onUpdate, onStatus, onProgress, onPool }
     pool.start();
   };
   if (!P.archived) return open({ historyFrom: windowFrom() });
-  fetchPlatformSnapshot(P.key).then(snap => {
+  fetchKeySnapshot('platforms', P.key).then(snap => {
     if (!snap) return open({ historyFrom: windowFrom() });
     state.snapshotAt = snap.generated;
     state.snapshotDays = snap.days;

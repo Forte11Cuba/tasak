@@ -1,6 +1,6 @@
 // Page of the rate. The logic of the rate comes from shared/ (pure, tested with node --test); this
 // module connects the data (relays → event store) to the render and wires the page together.
-import { getTrades as tradesOf, getBook as bookOf, pricedAt, fiatPerBtc } from '../shared/orders.js';
+import { getTrades as tradesOf, getBook as bookOf, pricedAt, fiatPerBtc, isTrade } from '../shared/orders.js';
 import { pmStats, defaultPmSelection } from '../shared/payment-methods.js';
 import { WINDOW } from '../shared/rate.js';
 import { rateAt } from './rate-at.js';
@@ -9,9 +9,9 @@ import { createRelayPool, fetchProfiles } from './nostr-client.js';
 import { ensurePrices, loadBtcHistory, marketFor, unitPrice, btcSpot } from './prices.js';
 import { chartC, view, renderChart, setEmpty, applyChartTheme } from './chart.js';
 import { renderDepth, applyDepthTheme, depth } from './depth.js';
-import { setStatus, renderStats, renderSelection, renderTrades, renderBook, renderFilters, updatePair, nodeUrl } from './panels.js';
+import { setStatus, renderStats, renderSelection, renderTrades, renderBook, renderFilters, renderNodeMenu, updatePair, nodeUrl } from './panels.js';
 import { openEvent } from './event-dialog.js';
-import { fetchSnapshot, applySnapshot } from './snapshot.js';
+import { fetchSnapshot, fetchKeySnapshot, applySnapshot, verifyInBatches } from './snapshot.js';
 import { pmListFor } from '../shared/payment-methods.js';
 import { P, p2p, startPlatform, platformTrades, platformBook, platformMissing } from './platform.js';
 
@@ -41,13 +41,15 @@ Object.defineProperties(state, {
   live: { get: () => pool()?.live ?? 0, enumerable: true },
   rejected: { get: () => pool()?.rejected ?? 0, enumerable: true },
   refused: { get: () => pool()?.refused ?? 0, enumerable: true },
-  // Still loading the history: then an empty table or book says so, not that there are no orders. On a
-  // platform, with its snapshot until the last 24 h of it are verified (the relays add only what is
-  // newer), else until the relays with its events have paged through them; with the nodes, until a relay
-  // is live or the server's snapshot came
+  // Still loading the history: then an empty table or book says so, not that there are no orders. With a
+  // snapshot verified a batch at a time (a platform's, a guest node's), until its last 24 h are verified;
+  // on a platform without one, until the relays with its events have paged through them; with the nodes,
+  // until a relay is live or the server's snapshot brought orders (a guest's may have none: then it is the
+  // relays' turn)
   loading: {
-    get: () => P ? (state.verifying ? !state.verifying.day : p2p.known.size && state.snapshotAt ? false : platformPool?.loading ?? true)
-      : !relays.live && !state.snapshotAt,
+    get: () => state.verifying ? !state.verifying.day
+      : P ? (p2p.known.size && state.snapshotAt ? false : platformPool?.loading ?? true)
+      : !relays.live && !(state.snapshotAt && state.orders.size),
     enumerable: true,
   },
 });
@@ -94,13 +96,63 @@ async function loadSnapshot() {
   scheduleRender();
 }
 
+// A guest node of the .env (OTHER_MOSTRO_PUBKEYS): the server archives it and serves every version of its
+// orders completed in the last GUEST_SNAPSHOT_DAYS days and its profile, relays and information
+// (api/nodes/<hex>.json). No signed rate, BTC/USD of each order nor mostro-rates: it is computed here, as
+// without a snapshot, and its current prices come from the relays. Its orders are verified a batch at a
+// time, newest first: nothing is drawn until those of the last 24 h are (the rate of part of them would
+// show and then change), and the relays start with the first one verified (never from a date taken on
+// trust: a forged one would leave the page without the relays' news)
+async function loadGuestSnapshot() {
+  const snap = await fetchKeySnapshot('nodes', CONFIG.guestNode);
+  if (!snap) return relays.start();
+  // Its profile, relays and information first, a few events: the relays' period needs how long its
+  // orders last (expiration_hours)
+  const isOrder = ev => ev?.kind === 38383;
+  for (const ev of snap.events) if (!isOrder(ev) && acceptSnapshotEvent(ev)) store.add(ev);
+  // Its name and picture already: only the node selector, nothing of the rate
+  renderNodeMenu();
+  const orders = snap.events.filter(isOrder);
+  state.snapshotAt = snap.generated;
+  state.snapshotDays = snap.days;
+  state.snapshotKeys = successKeys({ events: orders });
+  state.verifying = { done: 0, total: orders.length, day: false };
+  setStatus();
+  // The 24 h are counted from its newest order, not from its newest event (a profile republished now,
+  // with the last order days ago, would open the way before the orders that make the rate)
+  let newest = 0, drawn = 0;
+  verifyInBatches(orders, {
+    check: acceptSnapshotEvent,
+    take: ev => store.add(ev),
+    first(ev) {
+      newest = ev?.created_at ?? 0;
+      // Open orders, what's new and the check of what the server misses, as with the site's nodes; from
+      // an hour before its newest order if the server's archive fell further behind. With no order to
+      // verify, the relays' whole history
+      state.relaysFrom = relaysFrom(Date.now() / 1000);
+      if (newest) relays.historyFrom = state.relaysFrom = Math.min(state.relaysFrom, newest - 3600);
+      relays.start();
+    },
+    batch(done, total, last) {
+      state.verifying.done = done;
+      const day = !state.verifying.day && (done === total || (last && last.created_at < newest - 86400));
+      if (day) state.verifying.day = true;
+      if (day || (state.verifying.day && performance.now() - drawn > 500)) { drawn = performance.now(); scheduleRender(); }
+      setStatus();
+    },
+    done() { state.verifying = null; scheduleRender(); setStatus(); },
+  });
+}
+
 // Completed orders of the relays' period that the snapshot doesn't have (verifying its signatures doesn't
-// prove it has them all). Not those completed in the last minutes before it: the server hadn't seen them yet
+// prove it has them all). Not those completed in the last minutes before it: the server hadn't seen them
+// yet. Not while a guest node's snapshot is being verified: its unverified orders aren't in yet. Only
+// trades: the server leaves out of its snapshots the completed orders that aren't (no sats, a range)
 function snapshotMissing() {
-  if (!state.snapshotKeys) return 0;
+  if (!state.snapshotKeys || state.verifying) return 0;
   let n = 0;
   for (const o of state.orders.values()) {
-    if (o.status === 'success' && o.ts > state.relaysFrom && o.ts < state.snapshotAt - 120 && !state.snapshotKeys.has(o.key)) n++;
+    if (o.status === 'success' && isTrade(o) && o.ts > state.relaysFrom && o.ts < state.snapshotAt - 120 && !state.snapshotKeys.has(o.key)) n++;
   }
   return n;
 }
@@ -147,10 +199,10 @@ function scheduleRender() {
     .then(() => new Promise(r => requestAnimationFrame(r)))
     .then(async () => {
       renderQueued = false;
-      // A platform's snapshot whose last 24 h aren't verified yet: nothing is drawn with part of them
-      // (the rate would show and then change), whoever asks: a relay that answers or drops, the clock.
-      // Only the status; verifying those 24 h draws it all
-      if (P && state.verifying && !state.verifying.day) return setStatus();
+      // A snapshot (a platform's, a guest node's) whose last 24 h aren't verified yet: nothing is drawn
+      // with part of them (the rate would show and then change), whoever asks: a relay that answers or
+      // drops, the clock. Only the status; verifying those 24 h draws it all
+      if (state.verifying && !state.verifying.day) return setStatus();
       renderFilters();
       updatePair();
       if (P) return renderPlatform();
@@ -372,7 +424,9 @@ if (P) {
   // Another node than the site's: its rate isn't the site's (other methods, not signed), on hover
   const label = document.getElementById('rateLabel');
   label.classList.add('guest');
-  label.title = t('Nodo que no es de este sitio: la {rate} se calcula en este navegador con sus órdenes de los relays, con todos los métodos de pago salvo las pruebas, y este sitio no la firma', { rate: CONFIG.rateName });
+  label.title = CONFIG.guestNode
+    ? t('Nodo que no es de este sitio: la {rate} se calcula en este navegador con sus órdenes firmadas, del servidor de este sitio y de los relays, con todos los métodos de pago salvo las pruebas, y este sitio no la firma', { rate: CONFIG.rateName })
+    : t('Nodo que no es de este sitio: la {rate} se calcula en este navegador con sus órdenes de los relays, con todos los métodos de pago salvo las pruebas, y este sitio no la firma', { rate: CONFIG.rateName });
 }
 // Any node, by its npub (or hex public key): its page
 const nodeInput = document.getElementById('nodeInput');
@@ -477,8 +531,9 @@ if (CONFIG.platformError) {
 } else {
   setStatus();
   // The snapshot first (same server: usually milliseconds; it gives up after 8 s): with it, the relays
-  // are asked only for the last days
-  loadSnapshot().finally(() => relays.start());
+  // are asked only for the last days. A guest node's starts them itself, once it verifies an order
+  if (CONFIG.guestNode) loadGuestSnapshot();
+  else loadSnapshot().finally(() => relays.start());
   scheduleRender();
   // If no relay answers, Yadio's API is asked after 15 s (see ensurePrices)
   setTimeout(scheduleRender, 15 * 1000);

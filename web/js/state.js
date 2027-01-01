@@ -53,8 +53,8 @@ export const state = {
   snapshotKeys: null,        // completed orders (pubkey:d) it has
   relaysFrom: 0,             // with it, the relays are asked only from this moment
   snapshotMissing: 0,        // completed orders of that period the relays have and it doesn't
-  // A platform's snapshot (api/platforms/<key>.json): its days of trades, and its signatures still being
-  // verified ({ done, total, day }: day once the last 24 h are), or null
+  // A platform's or guest node's snapshot (api/platforms/<key>.json, api/nodes/<key>.json): its days, and
+  // its signatures still being verified ({ done, total, day }: day once the last 24 h are), or null
   snapshotDays: 0,
   verifying: null,
 };
