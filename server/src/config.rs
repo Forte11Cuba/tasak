@@ -124,6 +124,9 @@ pub struct Config {
     /// The payment methods never chosen by default on each platform's page (its rate is of one method
     /// at a time), as it publishes them; the test orders never are
     pub platform_hidden_payment_methods: Vec<PlatformMethods>,
+    /// Days of trades of each platform in its snapshot (api/platforms/), and how far back a platform's
+    /// page asks the relays when there is none
+    pub platform_snapshot_days: u32,
     pub relays: Vec<String>,
     /// Empty: the most traded currency on the node
     pub fiat: String,
@@ -236,6 +239,7 @@ pub fn build_config(get: impl Fn(&str) -> Option<String>, web: &Path) -> (Config
         platforms: platforms(get("PLATFORMS")),
         other_platforms: platforms(get("OTHER_PLATFORMS")),
         platform_hidden_payment_methods: platform_methods(get("PLATFORM_HIDDEN_PAYMENT_METHODS")),
+        platform_snapshot_days: DEFAULT_PLATFORM_SNAPSHOT_DAYS,
         relays: list(get("RELAYS")),
         fiat: or_empty("FIAT").to_uppercase(),
         community: Community {
@@ -311,6 +315,12 @@ pub fn build_config(get: impl Fn(&str) -> Option<String>, web: &Path) -> (Config
             ));
         }
     }
+    if let Some(v) = get("PLATFORM_SNAPSHOT_DAYS").filter(|v| !v.is_empty()) {
+        match whole_days(&v) {
+            Some(days) => config.platform_snapshot_days = days,
+            None => errors.push(format!("invalid PLATFORM_SNAPSHOT_DAYS (a whole number from 1): {v}")),
+        }
+    }
     if config.relays.is_empty() {
         errors.push("RELAYS is empty".to_string());
     }
@@ -352,6 +362,18 @@ pub fn build_config(get: impl Fn(&str) -> Option<String>, web: &Path) -> (Config
         }
     }
     (config, errors)
+}
+
+/// Days of trades of each platform in its snapshot, by default
+pub const DEFAULT_PLATFORM_SNAPSHOT_DAYS: u32 = 7;
+
+/// A number of days: digits only, from 1
+pub fn whole_days(v: &str) -> Option<u32> {
+    v.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| v.parse::<u32>().ok())
+        .flatten()
+        .filter(|&d| d >= 1)
 }
 
 pub fn render_config(config: &Config) -> String {

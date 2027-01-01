@@ -8,14 +8,55 @@ import { pmKey, NO_METHOD } from '../shared/payment-methods.js';
 
 export const SNAPSHOT_URL = 'api/snapshot.json';
 
-// The snapshot, or null if there is none (static site), it doesn't answer or it isn't one we know
-export async function fetchSnapshot() {
+// The snapshot, or null if there is none (static site), it doesn't answer in `ms` or it isn't one we know
+export async function fetchSnapshot(url = SNAPSHOT_URL, ms = 8000) {
   try {
-    const res = await fetch(SNAPSHOT_URL, { cache: 'no-cache', signal: AbortSignal.timeout(8000) });
+    const res = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(ms) });
     if (!res.ok) return null;
     const snap = await res.json();
     return snap?.version === 1 && Array.isArray(snap.events) ? snap : null;
   } catch { return null; }
+}
+
+// The snapshot of a platform's key (api/platforms/<hex>.json, PLATFORMS only): its trades of the last
+// `days` days, its open orders and the deletions of those trades, newest first. Larger than the site's
+// (a busy platform publishes about a thousand trades a day): more time to download it. One older than
+// its own window isn't used: nothing of it is in the window any more, and nobody is writing it (a file
+// left in web/ by a server that no longer runs, published with a static site)
+export async function fetchPlatformSnapshot(key) {
+  if (!/^[0-9a-f]{64}$/.test(key)) return null;
+  const snap = await fetchSnapshot(`api/platforms/${key}.json`, 20000);
+  if (!snap || !Number.isInteger(snap.days) || snap.days < 1 || !Number.isFinite(snap.generated)) return null;
+  return snap.generated >= Date.now() / 1000 - snap.days * 86400 ? snap : null;
+}
+
+// Verifies the events of a snapshot without blocking the page: newest first, in batches of at most
+// BATCH_MS, each one a task of its own (setTimeout), so the page draws and answers in between. Measured
+// with performance.now(), not Date (the checks in tools/ freeze Date). `check(ev)` says whether it is
+// accepted (author, kind, signature: the expensive part) and `take(ev)` keeps it; `first(ev)` is called
+// once, with the first one accepted (null if none), `batch(done, total, last)` after each batch (`last`:
+// the last event looked at) and `done()` at the end
+const BATCH_MS = 30;
+export function verifyInBatches(events, { check, take, first, batch, done }) {
+  const list = events.filter(ev => ev && typeof ev === 'object')
+    .sort((a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0));
+  let i = 0, firstSeen = false;
+  const step = () => {
+    const end = performance.now() + BATCH_MS;
+    while (i < list.length) {
+      const ev = list[i++];
+      if (check(ev)) {
+        take(ev);
+        if (!firstSeen) { firstSeen = true; first(ev); }
+      }
+      if (performance.now() >= end) break;
+    }
+    if (!firstSeen && i >= list.length) { firstSeen = true; first(null); }
+    batch(i, list.length, list[i - 1] ?? null);
+    if (i < list.length) setTimeout(step);
+    else done();
+  };
+  setTimeout(step);
 }
 
 // The signed Tasa K of an event, or null if it isn't one signed by `pubkey` (config.js) or is malformed

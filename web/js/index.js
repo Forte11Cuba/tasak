@@ -13,7 +13,7 @@ import { setStatus, renderStats, renderSelection, renderTrades, renderBook, rend
 import { openEvent } from './event-dialog.js';
 import { fetchSnapshot, applySnapshot } from './snapshot.js';
 import { pmListFor } from '../shared/payment-methods.js';
-import { P, p2p, startPlatform, platformTrades, platformBook } from './platform.js';
+import { P, p2p, startPlatform, platformTrades, platformBook, platformMissing } from './platform.js';
 
 // ---------- Data: the node's relays ----------
 // Signatures are verified with nostr-tools (vendor/); if it didn't load, we go on unverified and say so
@@ -42,9 +42,14 @@ Object.defineProperties(state, {
   rejected: { get: () => pool()?.rejected ?? 0, enumerable: true },
   refused: { get: () => pool()?.refused ?? 0, enumerable: true },
   // Still loading the history: then an empty table or book says so, not that there are no orders. On a
-  // platform, until the relays with its events have paged through them; with the nodes, until a relay
+  // platform, with its snapshot until the last 24 h of it are verified (the relays add only what is
+  // newer), else until the relays with its events have paged through them; with the nodes, until a relay
   // is live or the server's snapshot came
-  loading: { get: () => P ? platformPool?.loading ?? true : !relays.live && !state.snapshotAt, enumerable: true },
+  loading: {
+    get: () => P ? (state.verifying ? !state.verifying.day : p2p.known.size && state.snapshotAt ? false : platformPool?.loading ?? true)
+      : !relays.live && !state.snapshotAt,
+    enumerable: true,
+  },
 });
 
 // ---------- Data: the server's snapshot, if there is one ----------
@@ -142,6 +147,10 @@ function scheduleRender() {
     .then(() => new Promise(r => requestAnimationFrame(r)))
     .then(async () => {
       renderQueued = false;
+      // A platform's snapshot whose last 24 h aren't verified yet: nothing is drawn with part of them
+      // (the rate would show and then change), whoever asks: a relay that answers or drops, the clock.
+      // Only the status; verifying those 24 h draws it all
+      if (P && state.verifying && !state.verifying.day) return setStatus();
       renderFilters();
       updatePair();
       if (P) return renderPlatform();
@@ -203,7 +212,7 @@ function renderBtcUsd() {
   renderDepth(center, book);
 }
 
-// A platform's page: no prices to load (its rate is currency per asset, from its trades) nor snapshot
+// A platform's page: no prices to load (its rate is currency per asset, from its trades)
 function renderPlatform() {
   // The rate and the rest, of the same trades: the visitor chooses currency, asset and method
   const trades = platformTrades();
@@ -213,6 +222,7 @@ function renderPlatform() {
   const book = platformBook();
   renderBook(tasa, book);
   renderDepth(tasa, book);
+  state.snapshotMissing = platformMissing();
   setStatus();
 }
 
@@ -354,7 +364,10 @@ if (P) {
   document.getElementById('nodeLabel').textContent = t('Cuenta');
   const label = document.getElementById('rateLabel');
   label.classList.add('guest');
-  label.title = t('Otra plataforma P2P, no un nodo Mostro: la {rate} de {p} se calcula en este navegador con sus operaciones firmadas de los relays, por activo, moneda y método de pago, y este sitio no la firma', { rate: CONFIG.rateName, p: P.name });
+  const vars = { rate: CONFIG.rateName, p: P.name, d: CONFIG.platformSnapshotDays };
+  label.title = P.archived
+    ? t('Otra plataforma P2P, no un nodo Mostro: la {rate} de {p} se calcula en este navegador con sus operaciones firmadas de los últimos {d} días, del servidor de este sitio y de los relays, por activo, moneda y método de pago, y este sitio no la firma', vars)
+    : t('Otra plataforma P2P, no un nodo Mostro: la {rate} de {p} se calcula en este navegador con sus operaciones firmadas de los últimos {d} días que guardan los relays, por activo, moneda y método de pago, y este sitio no la firma', vars);
 } else if (CONFIG.urlNodes) {
   // Another node than the site's: its rate isn't the site's (other methods, not signed), on hover
   const label = document.getElementById('rateLabel');
@@ -375,6 +388,7 @@ document.getElementById('nodeForm').onsubmit = e => {
 
 // Frequently asked questions
 const faq = document.getElementById('faq');
+for (const el of document.querySelectorAll('.platform-days')) el.textContent = fmtInt(CONFIG.platformSnapshotDays);
 for (const el of document.querySelectorAll('.hidden-pms')) el.textContent = CONFIG.hiddenPaymentMethods.map(m => t(m)).join(', ') || '—';
 // The key that signs this site's Tasa K (config.js), as npub; also when the URL shows another node
 const siteKey = /^[0-9a-f]{64}$/.test(window.TASAK_CONFIG?.ratePubkey || '') ? window.TASAK_CONFIG.ratePubkey : '';
@@ -446,7 +460,10 @@ if (CONFIG.platformError) {
   setEmpty(chartC, true, msg);
 } else if (P) {
   // A relay that finishes or drops changes whether it is still loading: drawn again too
-  platformPool = startPlatform({ verify: verifyEvent, onUpdate: () => scheduleRender(), onStatus: () => { setStatus(); scheduleRender(); } });
+  startPlatform({
+    verify: verifyEvent, onPool: p => { platformPool = p; }, onProgress: () => setStatus(),
+    onUpdate: () => scheduleRender(), onStatus: () => { setStatus(); scheduleRender(); },
+  });
   setStatus();
   scheduleRender();
   // Expires book orders and moves the 24 h window
