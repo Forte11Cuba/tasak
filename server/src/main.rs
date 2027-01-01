@@ -48,6 +48,9 @@ const DEFAULT_LISTEN: &str = "127.0.0.1:8765";
 const DEFAULT_ARCHIVE_DIR: &str = "data";
 /// Decimals of the published rate, as mostro-rates
 const DEFAULT_DECIMALS: usize = 2;
+/// Days of completed orders of each guest node in its snapshot: more than the relays keep (about 15),
+/// so no guest page loses history, and the file has a ceiling
+const DEFAULT_GUEST_SNAPSHOT_DAYS: u32 = 30;
 
 enum Command {
     Serve,
@@ -191,6 +194,14 @@ fn main() -> ExitCode {
             }
         },
     };
+    // Only the server reads it: the page takes the window from each snapshot
+    let guest_days = match get("GUEST_SNAPSHOT_DAYS").filter(|v| !v.is_empty()) {
+        None => DEFAULT_GUEST_SNAPSHOT_DAYS,
+        Some(v) => config::whole_days(&v).unwrap_or_else(|| {
+            errors.push(format!("invalid GUEST_SNAPSHOT_DAYS (a whole number from 1): {v}"));
+            DEFAULT_GUEST_SNAPSHOT_DAYS
+        }),
+    };
     let signing_key_file = get("SIGNING_KEY_FILE").filter(|v| !v.is_empty()).map(|v| root.join(v));
     // config.rs checked their form; the archive needs them decoded (hex or npub, with its checksum)
     let mut nodes: Vec<PublicKey> = Vec::new();
@@ -201,12 +212,15 @@ fn main() -> ExitCode {
             Err(e) => errors.push(format!("invalid pubkey: {k} ({e})")),
         }
     }
-    // The guests too, though only the browser uses them
+    // The guest nodes, archived for their snapshot. One that is also in MOSTRO_PUBKEYS is a node of the
+    // site (as the page reads it); each one once
+    let mut guest_nodes: Vec<PublicKey> = Vec::new();
     for k in &config.other_mostros {
-        if let Err(e) = PublicKey::parse(k)
-            && !errors.iter().any(|e| e.contains(k.as_str()))
-        {
-            errors.push(format!("invalid pubkey: {k} ({e})"));
+        match PublicKey::parse(k) {
+            Ok(pk) if nodes.contains(&pk) || guest_nodes.contains(&pk) => {}
+            Ok(pk) => guest_nodes.push(pk),
+            Err(_) if errors.iter().any(|e| e.contains(k.as_str())) => {}
+            Err(e) => errors.push(format!("invalid pubkey: {k} ({e})")),
         }
     }
     // The platforms' keys: each one only once in both lists and never a node of MOSTRO_PUBKEYS. Only those
@@ -223,6 +237,10 @@ fn main() -> ExitCode {
                 match PublicKey::parse(k) {
                     Ok(pk) if nodes.contains(&pk) => {
                         errors.push(format!("{var}: {k} ({}) is a node of MOSTRO_PUBKEYS", p.name))
+                    }
+                    // The archive keeps other kinds of a node than of a platform
+                    Ok(pk) if guest_nodes.contains(&pk) => {
+                        errors.push(format!("{var}: {k} ({}) is a node of OTHER_MOSTRO_PUBKEYS", p.name))
                     }
                     Ok(pk) if platforms.contains(&pk) || guests.contains(&pk) => {
                         errors.push(format!("{var}: {k} is listed twice"))
@@ -286,7 +304,12 @@ fn main() -> ExitCode {
             fs::create_dir_all(&archive_dir).map_err(|e| format!("cannot create {}: {e}", archive_dir.display()))?;
             let path = archive_dir.join(store::FILE);
             let pool = store::open(&path).await.map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-            let store = store::Store::new(pool, nodes.iter().copied(), platforms.iter().copied())
+            let store = store::Store::new(
+                pool,
+                nodes.iter().copied(),
+                guest_nodes.iter().copied(),
+                platforms.iter().copied(),
+            )
                 .await
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             Ok::<_, String>((Arc::new(store), path))
@@ -387,14 +410,22 @@ fn main() -> ExitCode {
             Command::Serve => {
                 let addr = addr.expect("checked above");
                 let mut tasks = Vec::new();
-                // The snapshot of a platform key taken out of .env stops being served; with ARCHIVE=false,
-                // all of them: nobody writes them any more, and the page would take an old one as recent
-                let keys_hex: Vec<String> = if archive { platforms.iter().map(|p| p.to_hex()).collect() } else { Vec::new() };
-                let dir = root.join("web/api").join(publish::PLATFORMS_DIR);
-                match snapshot::remove_stale(&dir, &keys_hex) {
-                    Ok(0) => {}
-                    Ok(n) => info!("removed {n} snapshot(s) of platform keys no longer archived"),
-                    Err(e) => warn!("cannot clean {}: {e}", dir.display()),
+                // The snapshot of a platform key or guest node taken out of .env stops being served; with
+                // ARCHIVE=false, all of them: nobody writes them any more, and the page would take an old
+                // one as recent
+                let hex = |keys: &[nostr_sdk::prelude::PublicKey]| -> Vec<String> {
+                    if archive { keys.iter().map(|p| p.to_hex()).collect() } else { Vec::new() }
+                };
+                for (folder, keys, what) in [
+                    (publish::PLATFORMS_DIR, hex(&platforms), "platform keys"),
+                    (publish::NODES_DIR, hex(&guest_nodes), "guest nodes"),
+                ] {
+                    let dir = root.join("web/api").join(folder);
+                    match snapshot::remove_stale(&dir, &keys) {
+                        Ok(0) => {}
+                        Ok(n) => info!("removed {n} snapshot(s) of {what} no longer archived"),
+                        Err(e) => warn!("cannot clean {}: {e}", dir.display()),
+                    }
                 }
                 if archive {
                     match open_store().await {
@@ -430,7 +461,7 @@ fn main() -> ExitCode {
                             let (synced, synced_rx) = tokio::sync::watch::channel(false);
                             tasks.push(tokio::spawn(orders::run(
                                 store.pool().clone(),
-                                lists,
+                                lists.clone(),
                                 nodes.clone(),
                                 coinbase,
                                 caught_up_rx,
@@ -440,6 +471,9 @@ fn main() -> ExitCode {
                                 dir: root.join("web/api"),
                                 platforms: platforms.iter().map(|p| p.to_hex()).collect(),
                                 platform_days: config.platform_snapshot_days,
+                                guests: guest_nodes.iter().map(|p| p.to_hex()).collect(),
+                                guest_days,
+                                lists,
                             };
                             tasks.push(tokio::spawn(publish::run(
                                 store.pool().clone(),
@@ -453,6 +487,7 @@ fn main() -> ExitCode {
                             tasks.push(tokio::spawn(archive::run(
                                 store,
                                 nodes,
+                                guest_nodes,
                                 platforms,
                                 config.relays.clone(),
                                 caught_up,

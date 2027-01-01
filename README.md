@@ -272,11 +272,12 @@ OTHER_MOSTRO_PUBKEYS="
 | `THEME` | Default theme, `light` or `dark` (empty = the system theme). Visitors can switch it with ☀ / ☾ |
 | `LANGUAGE` | Default language, `es` or `en` (empty = the browser language). Visitors can switch it with ES · EN |
 | `MOSTRO_PUBKEYS` | Nodes to show, in hex or npub, comma separated (required): the site's, archived and part of its Tasa K |
-| `OTHER_MOSTRO_PUBKEYS` | Other nodes visitors can pick in the node selector, in this order, hex or npub (optional): read live from the relays, not archived nor part of the site's Tasa K. The example has the Mostro app's other trusted nodes |
+| `OTHER_MOSTRO_PUBKEYS` | Other nodes visitors can pick in the node selector, in this order, hex or npub (optional): not part of the site's Tasa K. The server archives their orders and information (not their prices) and writes a snapshot of each one (see `GUEST_SNAPSHOT_DAYS`); without it they are read live from the relays. A key of this list can't be in `PLATFORMS` or `OTHER_PLATFORMS`; one also in `MOSTRO_PUBKEYS` is a node of the site. The example has the Mostro app's other trusted nodes |
 | `PLATFORMS` | Other P2P platforms whose orders and trades the server archives (optional): one per line, a name you choose and its keys, `name: npub1…, npub1…`. It archives their kind 38383 (bitcoin, NIP-69) and 35353 (other assets, proposed in [nostr-protocol/nips#2541](https://github.com/nostr-protocol/nips/pull/2541)) events and the deletions of those trades. They are not part of the Tasa K: the node selector offers each one with its own rate (see [Other platforms](#other-platforms)) |
-| `OTHER_PLATFORMS` | Other P2P platforms read live from the relays, like `OTHER_MOSTRO_PUBKEYS` (optional): same format as `PLATFORMS`, not archived, and their page asks the relays for no more than `PLATFORM_SNAPSHOT_DAYS` days. A name or a key only once in both lists. Offered in the node selector like `PLATFORMS` |
+| `OTHER_PLATFORMS` | Other P2P platforms read live from the relays (optional): same format as `PLATFORMS`, not archived, and their page asks the relays for no more than `PLATFORM_SNAPSHOT_DAYS` days. A name or a key only once in both lists. Offered in the node selector like `PLATFORMS` |
 | `PLATFORM_HIDDEN_PAYMENT_METHODS` | Payment methods never chosen by default on each platform's page, whose rate is of one method at a time (optional): one per line, the platform's name as in `PLATFORMS` or `OTHER_PLATFORMS` and its methods as it publishes them, `name: method, method`. Visitors can still choose them; `Pruebas` is never the default. Methods it doesn't publish are ignored; a name that isn't a platform is an error |
 | `PLATFORM_SNAPSHOT_DAYS` | Days of trades in the snapshot the server writes for each key of `PLATFORMS` (`/api/platforms/<pubkey>.json`, see [Published rate](#published-rate)), a whole number from 1 (default 7; anything else is an error on start). Without a snapshot (`OTHER_PLATFORMS`, a static site, `ARCHIVE=false`) a platform's page asks the relays for no more than these days. It limits what is served, not what is archived: raising it takes effect at once |
+| `GUEST_SNAPSHOT_DAYS` | Days of completed orders in the snapshot the server writes for each node of `OTHER_MOSTRO_PUBKEYS` (`/api/nodes/<pubkey>.json`, see [Published rate](#published-rate)), a whole number from 1 (default 30, more than the relays keep; anything else is an error on start). Read by the server only. It limits what is served, not what is archived |
 | `RELAYS` | Relays to connect to, comma separated (required; `wss://`) |
 | `FIAT` | Currency shown on load (empty = the most traded one on the node) |
 | `TIMEZONE` | No longer used: dates and candles are in each visitor's own time zone (see [Tasa K](#tasa-k)). If an older `.env` still has it, `tasak` warns when it starts; remove it |
@@ -309,8 +310,11 @@ index.html?mostro=npub1…,npub1…&relays=wss://relay.mostro.network,wss://nos.
 ```
 
 If the URL changes the node and has no `fiat`, the `.env` currency doesn't apply: the page picks the most traded one on that node.
-Nor do the server's snapshot and signed Tasa K, which are about the `.env` nodes: that node is read from the
-relays alone, with all the history they keep. Nor does `HIDDEN_PAYMENT_METHODS`, the site's rules for its
+Nor do the server's snapshot and signed Tasa K, which are about the `.env` nodes: a node of
+`OTHER_MOSTRO_PUBKEYS` is loaded first from its own snapshot (`/api/nodes/<pubkey>.json`, its completed orders
+of the last `GUEST_SNAPSHOT_DAYS` days, verified newest first while the status says «verifying…»), and the
+relays add its open orders and what's new; any other node is read from the relays alone, with all the history
+they keep. Nor does `HIDDEN_PAYMENT_METHODS`, the site's rules for its
 own market: its Tasa K counts every payment method but the test orders, calculated in the browser.
 
 ## Tasa K
@@ -515,6 +519,12 @@ still sends the nodes' events, and a platform added later gets the whole history
 The archive keeps all of it; `PLATFORM_SNAPSHOT_DAYS` only limits what each platform's snapshot serves
 (see [Published rate](#published-rate)).
 
+It also stores every version of the orders of the nodes of `OTHER_MOSTRO_PUBKEYS` and their information
+(kinds 38383, 0, 10002 and 38385), in their own subscription and catch-up, so that a guest node without
+events on a relay doesn't make the site's nodes page their history again. Not their `mostro-rates`: they are
+republished every few minutes, and the server doesn't price a guest's orders. They never enter `orders`, the
+Tasa K nor `/api/snapshot.json`; `GUEST_SNAPSHOT_DAYS` only limits what each guest's snapshot serves.
+
 To run it as a service that starts by itself, see `server/tasak.service`. The daily files of the old
 JavaScript archiver (`{"relay", "recibido", "evento"}` lines) can be imported; importing twice changes
 nothing:
@@ -565,6 +575,12 @@ minutes, if a relay doesn't answer), so that an order signed on the relays never
   server only selects them; the page reads and verifies them as those of the relays. The file of a key no
   longer in `.env` is removed when `tasak` starts. 7 days of a busy platform (about a thousand trades a
   day) are about 4.4 MB, 1 MB compressed.
+- **`/api/nodes/<pubkey>.json`**, one per node of `OTHER_MOSTRO_PUBKEYS` (in hex): `{version, generated,
+  days, events}`, newest first: every version of each order completed in the last `GUEST_SNAPSHOT_DAYS`
+  days (those whose current version is a completed trade, chosen with the same rules as the page) and the
+  node's newest profile, relays and information. No `mostro-rates`, BTC/USD of each order nor signed rate:
+  a guest's rate is computed in the page, which converts its orders to USD with Coinbase. The file of a
+  node no longer in `.env` is removed when `tasak` starts.
 
 When there is a key, its public key goes into `config.js` (`ratePubkey`), for the site to check who
 signed the rate, and the FAQ («Who signs the Tasa K and how do I check it?») shows it as npub, so that
@@ -611,8 +627,8 @@ itself through the premiums.
 | `server/` | the tasaK server in Rust (`tasak`): reads `.env`, generates `web/config.js`, serves `web/` and archives the node's events; its systemd service is `server/tasak.service`. `src/logic/` is the logic of `shared/` in Rust, checked with the same vectors (`server/tests/shared_vectors.rs`); `server/tests/config-cases.json` is the `web/config.js` each `.env` must give (`cargo test`) |
 | `Dockerfile`, `docker-compose.yml`, `Caddyfile` | the Docker image (`tasak` with `web/` and `shared/`) and an example deployment, with Caddy for HTTPS (see [Docker](#docker)) |
 | `.github/workflows/release.yml` | publishes a version when a `vX.Y.Z` tag is pushed (it must match `server/Cargo.toml`): the static binaries and the Docker image (amd64 and arm64, in GHCR), after checking that they run; run by hand, or in a pull request that changes it, it only builds and checks |
-| `.github/workflows/ci.yml` | the checks run on every pull request and every push to `main`: `cargo fmt`, `clippy` and `cargo test` of the server, `node --test` of `shared/` and `web/test/`, `tools/reference.mjs`, `tools/snapshot.mjs` and `tools/platform-snapshot.mjs` in headless Chrome (after `tasak build`), and the Docker image (it builds, starts and serves the site) |
-| `tools/` | development checks in headless Chrome (Node, no dependencies); `node tools/reference.mjs` checks that `web/` computes the values in `shared/test/expected.json` from fixed data, without the server; `node tools/snapshot.mjs`, with a server's snapshot and a signed rate; `node tools/platform-snapshot.mjs`, a platform's page with and without its snapshot |
+| `.github/workflows/ci.yml` | the checks run on every pull request and every push to `main`: `cargo fmt`, `clippy` and `cargo test` of the server, `node --test` of `shared/` and `web/test/`, `tools/reference.mjs`, `tools/snapshot.mjs`, `tools/platform-snapshot.mjs` and `tools/guest-snapshot.mjs` in headless Chrome (after `tasak build`), and the Docker image (it builds, starts and serves the site) |
+| `tools/` | development checks in headless Chrome (Node, no dependencies); `node tools/reference.mjs` checks that `web/` computes the values in `shared/test/expected.json` from fixed data, without the server; `node tools/snapshot.mjs`, with a server's snapshot and a signed rate; `node tools/platform-snapshot.mjs`, a platform's page with and without its snapshot; `node tools/guest-snapshot.mjs`, a guest node's page with and without its snapshot |
 
 ## Languages
 

@@ -2,8 +2,8 @@
 // holding FIX.events (FIX.relaysDown: none answers; FIX.cutPending: they give up on the available orders;
 // FIX.cutPendingPaged: each one gives up once, or that many times, on a later page of them; window.tasakDrop()
 // drops every open connection and window.tasakAdd(ev) gives the relays one more event), Coinbase (FIX.btcusd), Yadio (FIX.yadio) and the
-// server's snapshots (FIX.snapshot, and FIX.platformSnapshots: platform key -> its snapshot; without them,
-// the site has no server). Nothing leaves the machine; window.tasakFetches lists what the site asked its
+// server's snapshots (FIX.snapshot, FIX.platformSnapshots: platform key -> its snapshot, and FIX.nodeSnapshots:
+// guest node -> its snapshot; without them, the site has no server). Nothing leaves the machine; window.tasakFetches lists what the site asked its
 // own server for.
 // Runs in the page, so it can't use anything outside its own body
 export function simulation(FIX) {
@@ -79,9 +79,9 @@ export function simulation(FIX) {
     if (u.origin === location.origin && u.pathname.endsWith('/api/snapshot.json')) {
       return FIX.snapshot ? json(FIX.snapshot) : new Response('', { status: 404 });
     }
-    const platform = u.origin === location.origin && u.pathname.match(/\/api\/platforms\/([0-9a-f]{64})\.json$/);
-    if (platform) {
-      const snap = FIX.platformSnapshots?.[platform[1]];
+    const keyed = u.origin === location.origin && u.pathname.match(/\/api\/(platforms|nodes)\/([0-9a-f]{64})\.json$/);
+    if (keyed) {
+      const snap = (keyed[1] === 'platforms' ? FIX.platformSnapshots : FIX.nodeSnapshots)?.[keyed[2]];
       return snap ? json(snap) : new Response('', { status: 404 });
     }
     if (u.hostname === 'api.yadio.io') return json(FIX.yadio);

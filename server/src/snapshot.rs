@@ -8,6 +8,9 @@ use serde::Serialize;
 use serde_json::Value;
 use sqlx::SqlitePool;
 use std::collections::BTreeMap;
+use tasak::logic::RawEvent;
+use tasak::logic::orders::{Order, current_order, is_trade, parse_order};
+use tasak::logic::payment_methods::PmLists;
 
 pub const VERSION: u32 = 1;
 
@@ -81,29 +84,45 @@ type Row = (
     String,
 );
 
-pub async fn build(pool: &SqlitePool, rate: Option<Value>, generated: i64) -> Result<Snapshot, sqlx::Error> {
+/// The snapshot of the site's `nodes` (MOSTRO_PUBKEYS, hex). Only theirs: the archive also keeps the guest
+/// nodes' events (OTHER_MOSTRO_PUBKEYS), and `orders` may still hold those of a node taken out of .env
+pub async fn build(
+    pool: &SqlitePool,
+    nodes: &[String],
+    rate: Option<Value>,
+    generated: i64,
+) -> Result<Snapshot, sqlx::Error> {
+    // Bound as a JSON array: `pubkey IN (SELECT value FROM json_each(?))`
+    let nodes = serde_json::to_string(nodes).expect("serializable");
     let jsons: Vec<String> = sqlx::query_scalar(
         // Every version of the signed completed orders; the newest mostro-rates of each node (one: ties by
-        // the greater id, as newerRates, so the site picks the same); the newest metadata of each node
+        // the greater id, as newerRates, so the site picks the same); the newest metadata of each node, by
+        // its created_at and not by when it was stored (a relay may send an older version later)
         "SELECT e.json FROM events e JOIN orders o ON o.signed = 1 AND o.key = e.pubkey || ':' || e.d \
-         WHERE e.kind = 38383 \
+         WHERE e.kind = 38383 AND o.node IN (SELECT value FROM json_each(?1)) \
          UNION ALL \
          SELECT json FROM events WHERE rowid IN \
            (SELECT (SELECT e3.rowid FROM events e3 WHERE e3.kind = 30078 AND e3.d = 'mostro-rates' AND e3.pubkey = e2.pubkey \
                     ORDER BY e3.created_at DESC, e3.id DESC LIMIT 1) \
-            FROM events e2 WHERE e2.kind = 30078 AND e2.d = 'mostro-rates' GROUP BY e2.pubkey) \
+            FROM events e2 WHERE e2.kind = 30078 AND e2.d = 'mostro-rates' \
+              AND e2.pubkey IN (SELECT value FROM json_each(?1)) GROUP BY e2.pubkey) \
          UNION ALL \
          SELECT json FROM events WHERE rowid IN \
-           (SELECT max(rowid) FROM events WHERE kind IN (0, 10002, 38385) GROUP BY kind, pubkey, d)",
+           (SELECT (SELECT e3.rowid FROM events e3 WHERE e3.kind = e2.kind AND e3.pubkey = e2.pubkey AND e3.d IS e2.d \
+                    ORDER BY e3.created_at DESC, e3.id DESC LIMIT 1) \
+            FROM events e2 WHERE e2.kind IN (0, 10002, 38385) \
+              AND e2.pubkey IN (SELECT value FROM json_each(?1)) GROUP BY e2.kind, e2.pubkey, e2.d)",
     )
+    .bind(&nodes)
     .fetch_all(pool)
     .await?;
     let events: Vec<Value> = jsons.iter().filter_map(|j| serde_json::from_str(j).ok()).collect();
 
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT key, node, id, ts, taken_at, side, fiat, fa, amt, premium, origin_fixed, origin_premium, pm, pm_keys \
-         FROM orders WHERE signed = 0 ORDER BY ts, key",
+         FROM orders WHERE signed = 0 AND node IN (SELECT value FROM json_each(?)) ORDER BY ts, key",
     )
+    .bind(&nodes)
     .fetch_all(pool)
     .await?;
     let list = |j: &str| serde_json::from_str::<Vec<String>>(j).unwrap_or_default();
@@ -134,8 +153,10 @@ pub async fn build(pool: &SqlitePool, rate: Option<Value>, generated: i64) -> Re
         .collect();
 
     let prices: Vec<(String, f64, String, i64, Option<String>)> = sqlx::query_as(
-        "SELECT key, btc_usd, btc_usd_source, btc_usd_at, btc_usd_ref FROM orders WHERE btc_usd IS NOT NULL",
+        "SELECT key, btc_usd, btc_usd_source, btc_usd_at, btc_usd_ref FROM orders \
+         WHERE btc_usd IS NOT NULL AND node IN (SELECT value FROM json_each(?))",
     )
+    .bind(&nodes)
     .fetch_all(pool)
     .await?;
     let btc_usd = prices
@@ -153,19 +174,19 @@ pub async fn build(pool: &SqlitePool, rate: Option<Value>, generated: i64) -> Re
     })
 }
 
-/// `web/api/platforms/<pubkey>.json`: a platform key's signed events, for its page to draw at once and ask
-/// the relays only for what is newer. Only selected, never interpreted (shared/p2p.js has no Rust version):
-/// the page verifies and reads them as those of the relays
+/// `web/api/platforms/<pubkey>.json` and `web/api/nodes/<pubkey>.json`: the signed events of a platform's
+/// key or of a guest node, for its page to draw at once and ask the relays only for what is newer. The
+/// page verifies and reads them as those of the relays
 #[derive(Debug)]
-pub struct PlatformSnapshot {
+pub struct KeySnapshot {
     pub generated: i64,
-    /// The window of trades: PLATFORM_SNAPSHOT_DAYS
+    /// The window: PLATFORM_SNAPSHOT_DAYS or GUEST_SNAPSHOT_DAYS
     pub days: u32,
     /// The signed events as archived (NIP-01 JSON), newest first (ties by the greater id)
     pub events: Vec<String>,
 }
 
-impl PlatformSnapshot {
+impl KeySnapshot {
     /// `{version, generated, days, events}`. The events go as they were stored, without parsing them again
     pub fn to_json(&self) -> String {
         format!(
@@ -195,7 +216,7 @@ pub async fn build_platform(
     pubkey: &str,
     days: u32,
     generated: i64,
-) -> Result<PlatformSnapshot, sqlx::Error> {
+) -> Result<KeySnapshot, sqlx::Error> {
     let from = generated - i64::from(days) * 86_400;
     // (id, created_at, d, json)
     type Found = (String, i64, String, String);
@@ -265,14 +286,82 @@ pub async fn build_platform(
     }
     events.extend(trades.into_iter().map(|(id, at, _, json)| (at, id, json)));
     events.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    Ok(PlatformSnapshot {
+    Ok(KeySnapshot {
         generated,
         days,
         events: events.into_iter().map(|(_, _, json)| json).collect(),
     })
 }
 
-/// The snapshots of a folder (`api/platforms/`) whose key (`<hex>.json`) isn't one of `keys` any more: a
+/// The snapshot of a guest node (hex) at `generated`: every version of each order completed in the last
+/// `days` days (its current version, as the page picks it, is success, and a trade, as in `orders`:
+/// `logic::orders`, with the same rules as shared/orders.js), and the node's newest profile, relays and information. Not its
+/// mostro-rates (not archived: the page takes the current one from the relays), nor a BTC/USD of each
+/// order or a signed rate: a guest is computed in the page, which converts its orders to USD with
+/// Coinbase. Only what isn't in the window is left out: the open orders come from the relays
+pub async fn build_guest(
+    pool: &SqlitePool,
+    pubkey: &str,
+    days: u32,
+    generated: i64,
+    lists: &PmLists,
+) -> Result<KeySnapshot, sqlx::Error> {
+    let from = generated - i64::from(days) * 86_400;
+    // The orders with a version in the window (that of its completion, if it was completed in it), and
+    // every version of them: the older ones give its origin and when it was taken
+    let ds: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT d FROM events WHERE kind = 38383 AND pubkey = ? AND created_at >= ? AND d IS NOT NULL",
+    )
+    .bind(pubkey)
+    .bind(from)
+    .fetch_all(pool)
+    .await?;
+    // (id, created_at, d, json)
+    type Found = (String, i64, Option<String>, String);
+    let versions: Vec<Found> = sqlx::query_as(
+        "SELECT id, created_at, d, json FROM events WHERE kind = 38383 AND pubkey = ? \
+         AND d IN (SELECT value FROM json_each(?))",
+    )
+    .bind(pubkey)
+    .bind(serde_json::to_string(&ds).expect("serializable"))
+    .fetch_all(pool)
+    .await?;
+    let mut by_d: BTreeMap<String, Vec<Found>> = BTreeMap::new();
+    for v in versions {
+        by_d.entry(v.2.clone().unwrap_or_default()).or_default().push(v);
+    }
+    let mut events: Vec<(i64, String, String)> = Vec::new();
+    for found in by_d.into_values() {
+        let parsed: Vec<Order> = found
+            .iter()
+            .filter_map(|f| serde_json::from_str::<RawEvent>(&f.3).ok())
+            .filter_map(|ev| parse_order(&ev, lists))
+            .collect();
+        if current_order(&parsed).is_some_and(|o| o.status == "success" && is_trade(&o) && o.ts >= from) {
+            events.extend(found.into_iter().map(|(id, at, _, json)| (at, id, json)));
+        }
+    }
+    // The newest metadata of each kind (the archive stores it only when it changes), by its created_at
+    // and not by when it was stored: a relay may send an older version later
+    let meta: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT id, created_at, json FROM events WHERE rowid IN \
+         (SELECT (SELECT e3.rowid FROM events e3 WHERE e3.kind = e2.kind AND e3.pubkey = e2.pubkey AND e3.d IS e2.d \
+                  ORDER BY e3.created_at DESC, e3.id DESC LIMIT 1) \
+          FROM events e2 WHERE e2.kind IN (0, 10002, 38385) AND e2.pubkey = ? GROUP BY e2.kind, e2.d)",
+    )
+    .bind(pubkey)
+    .fetch_all(pool)
+    .await?;
+    events.extend(meta.into_iter().map(|(id, at, json)| (at, id, json)));
+    events.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    Ok(KeySnapshot {
+        generated,
+        days,
+        events: events.into_iter().map(|(_, _, json)| json).collect(),
+    })
+}
+
+/// The snapshots of a folder (`api/platforms/`, `api/nodes/`) whose key (`<hex>.json`) isn't one of `keys` any more: a
 /// key taken out of .env stops being served. Returns how many it removed
 pub fn remove_stale(dir: &std::path::Path, keys: &[String]) -> std::io::Result<usize> {
     let entries = match std::fs::read_dir(dir) {
@@ -307,7 +396,9 @@ mod tests {
     #[tokio::test]
     async fn signed_events_unsigned_orders_and_prices() {
         let node = Keys::generate();
-        let store = memory_store(&[node.public_key()]).await;
+        // Another key in the archive and in `orders`: a guest node, or a node taken out of .env since
+        let other = Keys::generate();
+        let store = memory_store(&[node.public_key(), other.public_key()]).await;
         let profile = EventBuilder::new(Kind::Metadata, r#"{"name":"Nodo"}"#)
             .finalize(&node)
             .unwrap();
@@ -327,9 +418,29 @@ mod tests {
             // Republished in the same second with other content: still one newest, the greater id
             tie.clone(),
             profile.clone(),
+            // An older profile that a relay sends after the newer one: stored later, but not the newest
+            EventBuilder::new(Kind::Metadata, r#"{"name":"Antes"}"#)
+                .custom_created_at(Timestamp::from_secs(500))
+                .finalize(&node)
+                .unwrap(),
+            // Nothing of the other key goes
+            version(&other, "x", "success", 1250, "5000", "3"),
+            rates(&other, "mostro-rates", 1300),
+            EventBuilder::new(Kind::Metadata, r#"{"name":"Otro"}"#)
+                .finalize(&other)
+                .unwrap(),
         ] {
             store.store("wss://a", &ev, 1).await.unwrap();
         }
+        sqlx::query(
+            "INSERT INTO node_orders (node, id, event_id, kind, status, fiat_code, fiat_amount, amount, premium, \
+             price_from_api, payment_method, created_at, taken_at, invoice_held_at, imported) \
+             VALUES (?, 'y', 'ev-y', 'buy', 'success', 'CUP', 2000, 4000, 2, 1, 'EnZona', 500, 600, 650, 1)",
+        )
+        .bind(other.public_key().to_hex())
+        .execute(store.pool())
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO node_orders (node, id, event_id, kind, status, fiat_code, fiat_amount, amount, premium, \
              price_from_api, payment_method, created_at, taken_at, invoice_held_at, imported) \
@@ -339,16 +450,39 @@ mod tests {
         .execute(store.pool())
         .await
         .unwrap();
-        sync(store.pool(), &lists(), &[node.public_key()], Cursor::default())
-            .await
-            .unwrap();
+        sync(
+            store.pool(),
+            &lists(),
+            &[node.public_key(), other.public_key()],
+            Cursor::default(),
+        )
+        .await
+        .unwrap();
         sqlx::query(
-            "UPDATE orders SET btc_usd = 90000, btc_usd_source = 'coinbase', btc_usd_at = 1200 WHERE key LIKE '%:a'",
+            "UPDATE orders SET btc_usd = 90000, btc_usd_source = 'coinbase', btc_usd_at = 1200 \
+             WHERE key LIKE '%:a' OR key LIKE '%:x'",
         )
         .execute(store.pool())
         .await
         .unwrap();
-        let snap = build(store.pool(), None, 2000).await.unwrap();
+        let in_orders: i64 = sqlx::query_scalar("SELECT count(*) FROM orders WHERE node = ?")
+            .bind(other.public_key().to_hex())
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(in_orders, 2, "the other key's orders are in `orders`");
+        let snap = build(store.pool(), &[node.public_key().to_hex()], None, 2000)
+            .await
+            .unwrap();
+        let others = other.public_key().to_hex();
+        assert!(snap.events.iter().all(|e| e["pubkey"] != others.as_str()));
+        let profiles: Vec<&str> = snap
+            .events
+            .iter()
+            .filter(|e| e["kind"] == 0)
+            .map(|e| e["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(profiles, [profile.id.to_hex()], "the newest profile by created_at");
 
         let kinds_and_status: Vec<(u64, String)> = snap
             .events
@@ -585,6 +719,100 @@ mod tests {
         let none = build_platform(store.pool(), &Keys::generate().public_key().to_hex(), 7, g as i64)
             .await
             .unwrap();
+        assert!(none.events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn guest_snapshot_every_version_of_its_orders_completed_in_the_window_and_its_metadata() {
+        use crate::store::tests::sources_store;
+        let guest = Keys::generate();
+        let other = Keys::generate();
+        let store = sources_store(&[], &[guest.public_key(), other.public_key()], &[]).await;
+        let g = GENERATED;
+        // Completed in the window, published before it: its pending and in-progress go too
+        let old_pending = version(&guest, "a", "pending", g - 40 * DAY, "0", "3");
+        let taken = version(&guest, "a", "in-progress", g - 31 * DAY, "5000", "3");
+        let done = version(&guest, "a", "success", g - 29 * DAY, "5000", "3");
+        // Completed before the window
+        let before = version(&guest, "b", "success", g - 31 * DAY, "5000", "3");
+        // Open, canceled, or completed and then replaced by a later version: not completed now
+        let open = version(&guest, "c", "pending", g - DAY, "0", "3");
+        let canceled_pending = version(&guest, "d", "pending", g - 2 * DAY, "0", "3");
+        let canceled = version(&guest, "d", "canceled", g - DAY, "0", "3");
+        // Completed without sats: not a trade, as in `orders`
+        let no_sats = version(&guest, "e", "success", g - DAY, "0", "0");
+        // Another node's completed order
+        let others = version(&other, "a", "success", g - DAY, "5000", "3");
+        let profile = EventBuilder::new(Kind::Metadata, r#"{"name":"Invitado"}"#)
+            .custom_created_at(Timestamp::from_secs(g - 50 * DAY))
+            .finalize(&guest)
+            .unwrap();
+        let others_profile = EventBuilder::new(Kind::Metadata, r#"{"name":"Otro"}"#)
+            .finalize(&other)
+            .unwrap();
+        // An older profile that a relay sends after the newer one: stored later, but not the newest
+        let older_profile = EventBuilder::new(Kind::Metadata, r#"{"name":"Antes"}"#)
+            .custom_created_at(Timestamp::from_secs(g - 60 * DAY))
+            .finalize(&guest)
+            .unwrap();
+        for ev in [
+            &old_pending,
+            &taken,
+            &done,
+            &before,
+            &open,
+            &canceled_pending,
+            &canceled,
+            &no_sats,
+            &others,
+            &profile,
+            &others_profile,
+            &older_profile,
+        ] {
+            assert_eq!(store.store("wss://a", ev, 1).await.unwrap(), crate::store::Stored::New);
+        }
+        let pk = guest.public_key().to_hex();
+        let snap = build_guest(store.pool(), &pk, 30, g as i64, &lists()).await.unwrap();
+        let json: Value = serde_json::from_str(&snap.to_json()).unwrap();
+        assert_eq!(
+            (
+                json["version"].as_u64(),
+                json["generated"].as_u64(),
+                json["days"].as_u64()
+            ),
+            (Some(1), Some(g), Some(30))
+        );
+        let ids: Vec<String> = json["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap().to_string())
+            .collect();
+        // Newest first; the profile, however old, because it is the newest
+        let want: Vec<String> = [&done, &taken, &old_pending, &profile]
+            .iter()
+            .map(|e| e.id.to_hex())
+            .collect();
+        assert_eq!(ids, want);
+        for e in json["events"].as_array().unwrap() {
+            assert!(Event::from_json(e.to_string()).unwrap().verify().is_ok());
+        }
+        // A longer window takes the order completed before
+        let wide = build_guest(store.pool(), &pk, 60, g as i64, &lists())
+            .await
+            .unwrap()
+            .to_json();
+        assert!(wide.contains(&before.id.to_hex()));
+        // Nothing archived of a key: an empty snapshot
+        let none = build_guest(
+            store.pool(),
+            &Keys::generate().public_key().to_hex(),
+            30,
+            g as i64,
+            &lists(),
+        )
+        .await
+        .unwrap();
         assert!(none.events.is_empty());
     }
 

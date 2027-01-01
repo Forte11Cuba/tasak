@@ -34,6 +34,9 @@ const LIVE_ID: &str = "tasak-live";
 /// The platforms have their own: some relays only allow certain kinds (wss://mostro-p2p.tech refuses
 /// 35353), and a refused subscription must not take the nodes' one with it
 const PLATFORMS_LIVE_ID: &str = "tasak-live-platforms";
+/// The guest nodes have theirs too: a guest without events on a relay makes its group page the whole
+/// history again after each restart (`Store::last_received`), and that must not drag the site's nodes
+const GUESTS_LIVE_ID: &str = "tasak-live-guests";
 
 const YADIO_URL: &str = "https://api.yadio.io/today/24/USD";
 /// Two overlapping downloads a day cover the 24 h even if one fails
@@ -57,9 +60,10 @@ pub struct Group {
     filters: Vec<Filter>,
 }
 
-/// Everything the nodes publish: every currency, every version; of the platforms, every version of
-/// their orders and trades. Filtering later is free; recovering what was not stored is impossible
-pub fn groups(nodes: &[PublicKey], platforms: &[PublicKey]) -> Vec<Group> {
+/// Everything the nodes publish: every currency, every version; of the guest nodes, the same but their
+/// prices; of the platforms, every version of their orders and trades. Filtering later is free;
+/// recovering what was not stored is impossible
+pub fn groups(nodes: &[PublicKey], guests: &[PublicKey], platforms: &[PublicKey]) -> Vec<Group> {
     let authors = nodes.iter().copied();
     let mut groups = vec![Group {
         id: LIVE_ID,
@@ -74,6 +78,17 @@ pub fn groups(nodes: &[PublicKey], platforms: &[PublicKey]) -> Vec<Group> {
         ],
     }];
     // An empty authors list would ask the relays for everyone's events
+    if !guests.is_empty() {
+        let authors = guests.iter().copied();
+        groups.push(Group {
+            id: GUESTS_LIVE_ID,
+            authors: guests.to_vec(),
+            filters: vec![
+                Filter::new().kind(Kind::from_u16(ORDERS)).authors(authors.clone()),
+                Filter::new().kinds(META.map(Kind::from_u16)).authors(authors),
+            ],
+        });
+    }
     if !platforms.is_empty() {
         let authors = platforms.iter().copied();
         groups.push(Group {
@@ -99,6 +114,7 @@ pub fn groups(nodes: &[PublicKey], platforms: &[PublicKey]) -> Vec<Group> {
 pub async fn run(
     store: Arc<Store>,
     nodes: Vec<PublicKey>,
+    guests: Vec<PublicKey>,
     platforms: Vec<PublicKey>,
     relays: Vec<String>,
     caught_up: watch::Sender<bool>,
@@ -117,14 +133,15 @@ pub async fn run(
     }
     client.connect().and_wait(CONNECT_WAIT).await;
     info!(
-        "archive: {} node(s), {} platform key(s), {} relay(s)",
+        "archive: {} node(s), {} guest node(s), {} platform key(s), {} relay(s)",
         nodes.len(),
+        guests.len(),
         platforms.len(),
         urls.len()
     );
 
     let outage = Arc::new(AtomicBool::new(false));
-    let groups = groups(&nodes, &platforms);
+    let groups = groups(&nodes, &guests, &platforms);
     // Taken before any REQ: the stream only carries what arrives after it is opened
     let mut notifications = client.notifications();
     let (first_tx, mut first_rx) = mpsc::channel(urls.len().max(1));
@@ -160,7 +177,7 @@ pub async fn run(
         let RelayMessage::Event { subscription_id, event } = *message else {
             continue;
         };
-        if ![LIVE_ID, PLATFORMS_LIVE_ID].contains(&subscription_id.as_str()) {
+        if ![LIVE_ID, GUESTS_LIVE_ID, PLATFORMS_LIVE_ID].contains(&subscription_id.as_str()) {
             continue;
         }
         match store.store(relay_url.as_str(), &event, now()).await {
@@ -404,7 +421,10 @@ mod tests {
 
     /// Every group's filters, as one catch-up of all of them
     fn filters(nodes: &[PublicKey], platforms: &[PublicKey]) -> Vec<Filter> {
-        groups(nodes, platforms).into_iter().flat_map(|g| g.filters).collect()
+        groups(nodes, &[], platforms)
+            .into_iter()
+            .flat_map(|g| g.filters)
+            .collect()
     }
 
     async fn count(store: &Store, sql: &'static str) -> i64 {
@@ -511,6 +531,7 @@ mod tests {
             store.clone(),
             vec![node.public_key()],
             vec![],
+            vec![],
             vec![url.to_string()],
             caught_up,
         ));
@@ -567,6 +588,7 @@ mod tests {
         let task = tokio::spawn(run(
             store.clone(),
             vec![node.public_key()],
+            vec![],
             vec![platform.public_key()],
             vec![url.to_string()],
             caught_up,
@@ -580,11 +602,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_guest_node_added_later_gets_its_whole_history_but_not_its_prices() {
+        use crate::store::tests::sources_store;
+        let relay = local_relay().await;
+        let url = relay.url().await;
+        let node = Keys::generate();
+        let guest = Keys::generate();
+        let t = now() as u64;
+        publish(
+            &url,
+            &[
+                // Ten days old: before the hour that a restart asks for again
+                order(&guest, "g1", "success", t - 10 * 86400),
+                rates(&guest, RATES_D, t - 60),
+                rates(&node, RATES_D, t - 60),
+            ],
+        )
+        .await;
+        let store = Arc::new(sources_store(&[node.public_key()], &[guest.public_key()], &[]).await);
+        // The archive already has a recent event of the node from this relay
+        store
+            .store(url.as_str(), &order(&node, "o1", "success", t - 60), now())
+            .await
+            .unwrap();
+        let (caught_up, mut caught_up_rx) = watch::channel(false);
+        let task = tokio::spawn(run(
+            store.clone(),
+            vec![node.public_key()],
+            vec![guest.public_key()],
+            vec![],
+            vec![url.to_string()],
+            caught_up,
+        ));
+        tokio::time::timeout(Duration::from_secs(20), caught_up_rx.wait_for(|v| *v))
+            .await
+            .expect("caught up")
+            .unwrap();
+        let by_author = |pk: PublicKey, kind: u16| {
+            let store = store.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM events WHERE pubkey = ? AND kind = ?")
+                    .bind(pk.to_hex())
+                    .bind(i64::from(kind))
+                    .fetch_one(store.pool())
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(by_author(guest.public_key(), ORDERS).await, 1, "the guest's old order");
+        assert_eq!(by_author(guest.public_key(), RATES).await, 0, "not its prices");
+        assert_eq!(by_author(node.public_key(), RATES).await, 1, "the node's prices");
+        // Live, in its own subscription
+        publish(&url, &[order(&guest, "g2", "pending", now() as u64)]).await;
+        let mut live = false;
+        for _ in 0..100 {
+            if by_author(guest.public_key(), ORDERS).await == 2 {
+                live = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(live, "the guest's live order");
+        task.abort();
+    }
+
+    #[tokio::test]
     async fn a_relay_that_doesnt_answer_doesnt_hold_back_the_catch_up() {
         let store = Arc::new(memory_store(&[]).await);
         let (caught_up, mut caught_up_rx) = watch::channel(false);
         let task = tokio::spawn(run(
             store,
+            vec![],
             vec![],
             vec![],
             vec!["ws://127.0.0.1:1".to_string()],
