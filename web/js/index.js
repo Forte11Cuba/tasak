@@ -150,9 +150,12 @@ async function loadGuestSnapshot() {
 // trades: the server leaves out of its snapshots the completed orders that aren't (no sats, a range)
 function snapshotMissing() {
   if (!state.snapshotKeys || state.verifying) return 0;
+  // A guest node's snapshot covers its own days (GUEST_SNAPSHOT_DAYS), which may be fewer than the relays'
+  // period: only what both cover is compared
+  const from = CONFIG.guestNode ? Math.max(state.relaysFrom, state.snapshotAt - state.snapshotDays * 86400) : state.relaysFrom;
   let n = 0;
   for (const o of state.orders.values()) {
-    if (o.status === 'success' && isTrade(o) && o.ts > state.relaysFrom && o.ts < state.snapshotAt - 120 && !state.snapshotKeys.has(o.key)) n++;
+    if (o.status === 'success' && isTrade(o) && o.ts > from && o.ts < state.snapshotAt - 120 && !state.snapshotKeys.has(o.key)) n++;
   }
   return n;
 }

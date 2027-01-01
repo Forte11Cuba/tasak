@@ -197,6 +197,14 @@ try {
   check(s.done.includes(keyOf(lacking)), 'the missing order is shown', null);
   p.close();
 
+  // 4b. A snapshot of fewer days than the relays' period (GUEST_SNAPSHOT_DAYS=1): an order older than its
+  //     window that the relays bring isn't missing
+  const oneDay = history.filter(e => history.some(s => isSuccess(s) && dOf(s) === dOf(e) && s.created_at >= GENERATED - DAY));
+  p = await page({ snap: snapshot(oneDay, { days: 1 }), relayEvents: history, ready: LIVE });
+  s = await read(p);
+  check(!/faltan/.test(s.status) && s.missing === 0, 'a snapshot of one day: the older orders of the relays aren\'t missing', s.status);
+  p.close();
+
   // 4a. A snapshot without orders (a guest added lately, or quiet for the whole window), no relay
   //     answering: still loading, not «no orders»
   p = await page({ snap: snapshot([]), relaysDown: true, ready: 'window.tasak && tasak.state.snapshotAt > 0 && !tasak.state.verifying' });

@@ -60,6 +60,29 @@ pub enum Stored {
 /// (kind, pubkey, d) of a node's metadata event
 type MetaKey = (u16, String, String);
 
+/// The newest metadata stored of a (kind, pubkey, d): its created_at, id and fingerprint
+#[derive(Debug, Clone, PartialEq)]
+struct NewestMeta {
+    at: u64,
+    id: String,
+    print: String,
+}
+
+impl NewestMeta {
+    fn of(ev: &Event) -> Self {
+        Self {
+            at: ev.created_at.as_secs(),
+            id: ev.id.to_hex(),
+            print: fingerprint(ev),
+        }
+    }
+
+    /// Whether it replaces `other`: later, or as late with a greater id (as the snapshots pick it)
+    fn newer_than(&self, other: &NewestMeta) -> bool {
+        (self.at, &self.id) > (other.at, &other.id)
+    }
+}
+
 pub struct Store {
     pool: SqlitePool,
     nodes: HashSet<PublicKey>,
@@ -70,8 +93,9 @@ pub struct Store {
     /// Other P2P platforms (PLATFORMS): only their orders and trades, never part of the Tasa K
     platforms: HashSet<PublicKey>,
     /// One write at a time, so «already stored?» and the insert don't race between the live
-    /// subscription and a catch-up; it also guards the fingerprint of the last metadata of each node
-    last_meta: Mutex<HashMap<MetaKey, String>>,
+    /// subscription and a catch-up; it also guards the newest metadata of each node, by its created_at
+    /// and not by when it was stored: an older version a relay sends later must not hide the current one
+    last_meta: Mutex<HashMap<MetaKey, NewestMeta>>,
 }
 
 impl Store {
@@ -81,17 +105,19 @@ impl Store {
         guests: impl IntoIterator<Item = PublicKey>,
         platforms: impl IntoIterator<Item = PublicKey>,
     ) -> Result<Self, sqlx::Error> {
-        // The last metadata stored for each node and kind (rowid = insertion order)
+        // The newest metadata stored for each node and kind (ties by the greater id)
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT json FROM events WHERE rowid IN \
-             (SELECT max(rowid) FROM events WHERE kind IN (0, 10002, 38385) GROUP BY kind, pubkey, d)",
+             (SELECT (SELECT e3.rowid FROM events e3 WHERE e3.kind = e2.kind AND e3.pubkey = e2.pubkey AND e3.d IS e2.d \
+                      ORDER BY e3.created_at DESC, e3.id DESC LIMIT 1) \
+              FROM events e2 WHERE e2.kind IN (0, 10002, 38385) GROUP BY e2.kind, e2.pubkey, e2.d)",
         )
         .fetch_all(&pool)
         .await?;
         let last_meta = rows
             .iter()
             .filter_map(|json| Event::from_json(json).ok())
-            .map(|ev| (meta_key(&ev), fingerprint(&ev)))
+            .map(|ev| (meta_key(&ev), NewestMeta::of(&ev)))
             .collect();
         Ok(Self {
             pool,
@@ -144,10 +170,11 @@ impl Store {
             .await?;
         let meta = META
             .contains(&ev.kind.as_u16())
-            .then(|| (meta_key(ev), fingerprint(ev)));
+            .then(|| (meta_key(ev), NewestMeta::of(ev)));
+        // The same content as the newest stored: nothing new (republished, or an older copy of it)
         if known.is_none()
-            && let Some((key, print)) = &meta
-            && last_meta.get(key) == Some(print)
+            && let Some((key, newest)) = &meta
+            && last_meta.get(key).is_some_and(|m| m.print == newest.print)
         {
             return Ok(Stored::Unchanged);
         }
@@ -181,8 +208,12 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             }
-            if let Some((key, print)) = meta {
-                last_meta.insert(key, print);
+            // Only if it is the newest: an older version with other content is kept, but doesn't become the
+            // content new events are compared with
+            if let Some((key, newest)) = meta
+                && last_meta.get(&key).is_none_or(|m| newest.newer_than(m))
+            {
+                last_meta.insert(key, newest);
             }
             Stored::New
         };
@@ -508,6 +539,46 @@ pub mod tests {
         // A node's kind 35353 is not archived: it is not one of the platforms
         assert_eq!(offer(asset(&node, "o2", "order", 1000)).await, Stored::Rejected);
         assert_eq!(count(&store, "SELECT count(*) FROM events").await, 4);
+    }
+
+    #[tokio::test]
+    async fn an_older_metadata_version_sent_later_doesnt_hide_the_current_one() {
+        let node = Keys::generate();
+        let store = memory_store(&[node.public_key()]).await;
+        let profile = |name: &str, at: u64| {
+            EventBuilder::new(Kind::Metadata, format!(r#"{{"name":"{name}"}}"#))
+                .custom_created_at(Timestamp::from_secs(at))
+                .finalize(&node)
+                .unwrap()
+        };
+        assert_eq!(
+            store.store("wss://a", &profile("A", 300), 1).await.unwrap(),
+            Stored::New
+        );
+        // An older version with other content, sent later by another relay: kept, but not the newest
+        assert_eq!(
+            store.store("wss://b", &profile("B", 200), 2).await.unwrap(),
+            Stored::New
+        );
+        // The node now publishes B: new against the newest (A), not against the last stored
+        let current = profile("B", 400);
+        assert_eq!(store.store("wss://a", &current, 3).await.unwrap(), Stored::New);
+        assert_eq!(
+            store.store("wss://a", &profile("B", 460), 4).await.unwrap(),
+            Stored::Unchanged
+        );
+        // The same after a restart: the newest comes from the database by its created_at
+        let reopened = Store::new(store.pool().clone(), [node.public_key()], [], [])
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened.store("wss://a", &profile("B", 520), 5).await.unwrap(),
+            Stored::Unchanged
+        );
+        assert_eq!(
+            reopened.store("wss://a", &profile("A", 580), 6).await.unwrap(),
+            Stored::New
+        );
     }
 
     #[tokio::test]
